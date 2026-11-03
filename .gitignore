@@ -47,3 +47,6 @@ celerybeat.pid
 
 .ropeproject/
 .playwright-mcp/
+
+# Local migration compose overrides
+.docker/dev/docker-compose.migration*
