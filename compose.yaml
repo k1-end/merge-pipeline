@@ -1,0 +1,93 @@
+name: merge-pipeline-laravel
+
+x-environment: &app-environment
+  APP_NAME: ${APP_NAME:-Merge Pipeline}
+  APP_ENV: ${APP_ENV:-local}
+  APP_KEY: ${APP_KEY:?Set APP_KEY in .env}
+  APP_DEBUG: ${APP_DEBUG:-false}
+  APP_URL: ${APP_URL:-http://localhost:8000}
+  DB_CONNECTION: mysql
+  DB_HOST: db
+  DB_DATABASE: ${DB_DATABASE:-merge_pipeline_laravel}
+  DB_USERNAME: ${DB_USERNAME:-merge_pipeline}
+  DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+  REDIS_CLIENT: predis
+  REDIS_HOST: redis
+  REDIS_PREFIX: ${REDIS_PREFIX:-merge_pipeline_laravel:}
+  CACHE_STORE: redis
+  QUEUE_CONNECTION: redis
+  SESSION_DRIVER: redis
+  SESSION_SECURE_COOKIE: ${SESSION_SECURE_COOKIE:-false}
+  REPOSITORY_CACHE_ROOT: /var/lib/merge-pipeline/repositories
+  TIME_ZONE: ${TIME_ZONE:-}
+  REVIEW_BUDGET_USD: ${REVIEW_BUDGET_USD:-10}
+  AI_PROVIDER_TIMEOUT_SECONDS: ${AI_PROVIDER_TIMEOUT_SECONDS:-120}
+  LOG_CHANNEL: stderr
+
+x-app: &app
+  build: {context: ., target: web}
+  environment: *app-environment
+  depends_on:
+    db: {condition: service_healthy}
+    redis: {condition: service_healthy}
+  restart: unless-stopped
+  volumes:
+    - /etc/localtime:/etc/localtime:ro
+    - /etc/timezone:/etc/timezone:ro
+
+services:
+  db:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${DB_DATABASE:-merge_pipeline_laravel}
+      MYSQL_USER: ${DB_USERNAME:-merge_pipeline}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?Set DB_ROOT_PASSWORD in .env}
+      TZ: UTC
+    volumes: [mysql_data:/var/lib/mysql]
+    healthcheck:
+      test: [CMD, mysqladmin, ping, -h, 127.0.0.1]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: [redis-server, --appendonly, 'yes']
+    volumes: [redis_data:/data]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  web:
+    <<: *app
+    command: [php, artisan, serve, --host=0.0.0.0, --port=8000]
+    ports: ["127.0.0.1:${APP_PORT:-8000}:8000"]
+    volumes:
+      - repository_cache:/var/lib/merge-pipeline/repositories:ro
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+  worker:
+    <<: *app
+    build: {context: ., target: worker}
+    command: [php, artisan, queue:work, redis, --queue=default, --timeout=900, --max-time=3600]
+    stop_grace_period: 16m
+    volumes:
+      - repository_cache:/var/lib/merge-pipeline/repositories
+      - opencode_data:/var/www/.local/share/opencode
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+  size-labeling-worker:
+    <<: *app
+    command: [php, artisan, queue:work, redis, --queue=size-labeling, --timeout=900, --max-time=3600]
+    stop_grace_period: 16m
+  scheduler:
+    <<: *app
+    command: [php, artisan, schedule:work]
+volumes:
+  mysql_data:
+  redis_data:
+  repository_cache:
+  opencode_data:

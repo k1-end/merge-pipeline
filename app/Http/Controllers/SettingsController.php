@@ -1,0 +1,210 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\AiProvider;
+use App\Models\GitSource;
+use App\Models\MergeRequestSizeResult;
+use App\Models\Project;
+use App\Models\SizeLabelPolicy;
+use App\Services\Remote\GitRemote;
+use App\Services\Remote\RemoteFailure;
+use App\Services\SizeLabels;
+use App\Services\TaskQueue;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
+
+class SettingsController
+{
+    public function sources()
+    {
+        return view('dashboard.configuration-list', ['kind' => 'sources', 'items' => GitSource::orderBy('name')->paginate(30)]);
+    }
+
+    public function sourceForm(?GitSource $source = null)
+    {
+        return view('dashboard.source-form', ['source' => $source ?? new GitSource]);
+    }
+
+    public function saveSource(Request $request, ?GitSource $source = null)
+    {
+        $source ??= new GitSource;
+        $input = $request->validate(['name' => ['required', 'string', 'max:100', Rule::unique('git_sources')->ignore($source->id)], 'source_type' => 'required|in:github,gitlab',
+            'base_url' => 'required|string|max:500', 'access_token' => 'nullable|string|max:4096', 'webhook_secret' => 'nullable|string|max:255', 'is_active' => 'required|boolean', 'sync_enabled' => 'required|boolean']);
+        $input['base_url'] = $this->url($input['base_url'], 'base_url');
+        foreach (['access_token', 'webhook_secret'] as $secret) {
+            if (($input[$secret] ?? null) === null || $input[$secret] === '') {
+                unset($input[$secret]);
+            }
+        }
+        if ($source->exists && ($source->base_url !== $input['base_url'] || $source->source_type !== $input['source_type']) && ! isset($input['access_token'])) {
+            throw ValidationException::withMessages(['access_token' => 'Enter a token explicitly when changing the Git host.']);
+        }
+        $source->fill($input)->save();
+
+        return to_route('sources')->with('status', 'Git source saved.');
+    }
+
+    public function importSource(GitSource $source, TaskQueue $queue)
+    {
+        abort_unless($source->is_active, 409);
+        $task = $queue->enqueue('source', $source->id);
+
+        return $task->refresh()->status === 'failed' ? back()->with('error', 'Could not dispatch project discovery.') : back()->with('status', 'Project discovery queued.');
+    }
+
+    public function testSource(GitSource $source)
+    {
+        try {
+            GitRemote::for($source)->testConnection();
+        } catch (RemoteFailure $error) {
+            return back()->with('error', $error->getMessage());
+        }
+
+        return back()->with('status', 'Git source connection verified.');
+    }
+
+    public function providers()
+    {
+        return view('dashboard.configuration-list', ['kind' => 'providers', 'items' => AiProvider::orderBy('name')->paginate(30)]);
+    }
+
+    public function providerForm(?AiProvider $provider = null)
+    {
+        return view('dashboard.provider-form', ['provider' => $provider ?? new AiProvider, 'types' => AiProvider::TYPES]);
+    }
+
+    public function saveProvider(Request $request, ?AiProvider $provider = null)
+    {
+        $provider ??= new AiProvider;
+        $input = $request->validate(['name' => ['required', 'string', 'max:100', Rule::unique('ai_providers')->ignore($provider->id)],
+            'provider_type' => ['required', Rule::in(AiProvider::TYPES)], 'model_name' => 'required|string|max:255', 'api_base_url' => 'nullable|string|max:500',
+            'api_key' => 'nullable|string|max:4096', 'temperature' => 'required|numeric|between:0,2', 'max_tokens_per_request' => 'required|integer|min:1|max:1000000',
+            'input_cost_per_million' => 'required|numeric|between:0,999999', 'output_cost_per_million' => 'required|numeric|between:0,999999',
+            'is_active' => 'required|boolean', 'is_default' => 'required|boolean', 'system_prompt' => 'nullable|string|max:12000', 'review_prompt_template' => 'nullable|string|max:12000']);
+        $input['api_base_url'] = empty($input['api_base_url']) ? null : $this->url($input['api_base_url'], 'api_base_url');
+        if (in_array($input['provider_type'], ['ollama', 'vllm', 'custom'], true) && ! $input['api_base_url']) {
+            throw ValidationException::withMessages(['api_base_url' => 'Configure the endpoint for this provider.']);
+        }
+        if ($input['provider_type'] === 'opencode' && ! preg_match('~\A[\w.-]+/[\w./:-]+(?:\#[\w.-]+)?\z~', $input['model_name'])) {
+            throw ValidationException::withMessages(['model_name' => 'Use OpenCode’s provider/model format.']);
+        }
+        if (empty($input['api_key'])) {
+            if ($provider->exists && ($provider->api_base_url !== $input['api_base_url'] || $provider->provider_type !== $input['provider_type'])) {
+                $input['api_key'] = null;
+            } else {
+                unset($input['api_key']);
+            }
+        }
+        DB::transaction(function () use ($provider, $input) {
+            if ($input['is_default']) {
+                AiProvider::where('is_default', true)->update(['is_default' => false]);
+            }
+            $provider->fill($input)->save();
+        });
+
+        return to_route('providers')->with('status', 'AI provider saved.');
+    }
+
+    public function projects()
+    {
+        return view('dashboard.projects', ['items' => Project::with('source', 'aiProvider')->orderBy('full_name')->paginate(30)]);
+    }
+
+    public function projectForm(?Project $project = null)
+    {
+        return view('dashboard.project-form', ['project' => $project ?? new Project, 'providers' => AiProvider::where('is_active', true)->orderBy('name')->get(), 'sources' => GitSource::orderBy('name')->get()]);
+    }
+
+    public function saveProject(Request $request, ?Project $project = null)
+    {
+        $project ??= new Project;
+        $fields = ['clone_url' => 'nullable|string|max:750',
+            'ai_provider_id' => ['nullable', 'integer', Rule::exists('ai_providers', 'id')->where('is_active', true)],
+            'is_active' => 'required|boolean', 'auto_review_enabled' => 'required|boolean', 'review_on_draft' => 'required|boolean', 'auto_post_comments_enabled' => 'required|boolean'];
+        if (! $project->exists) {
+            $sourceId = filter_var($request->input('source_id'), FILTER_VALIDATE_INT) ?: 0;
+            $fields += ['source_id' => 'required|integer|exists:git_sources,id', 'external_id' => ['required', 'digits_between:1,100', Rule::unique('projects')->where('source_id', $sourceId)],
+                'name' => 'required|string|max:255', 'full_name' => 'required|string|max:500', 'web_url' => 'required|string|max:750', 'default_branch' => 'required|string|max:255'];
+        }
+        $input = $request->validate($fields);
+        if (isset($input['web_url'])) {
+            $input['web_url'] = $this->url($input['web_url'], 'web_url');
+        }
+        $input['clone_url'] = empty($input['clone_url']) ? null : $this->url($input['clone_url'], 'clone_url');
+        if (! empty($input['clone_url'])) {
+            Validator::make($input, ['clone_url' => [Rule::unique('projects')->ignore($project->id)]])->validate();
+        }
+        if ($project->clone_url !== $input['clone_url']) {
+            $input['cache_status'] = 'missing';
+            $input['cache_error'] = null;
+        }
+        $project->fill($input)->save();
+
+        return to_route('projects')->with('status', 'Project settings saved.');
+    }
+
+    public function syncProject(Project $project, TaskQueue $queue)
+    {
+        abort_unless($project->is_active && $project->source->is_active, 409);
+        $task = $queue->enqueueUnique('sync', $project->id);
+
+        return $task?->refresh()->status === 'failed' ? back()->with('error', 'Could not dispatch project sync.') : back()->with('status', 'Project sync queued.');
+    }
+
+    public function clone(Project $project, TaskQueue $queue)
+    {
+        abort_unless($project->is_active && $project->source->is_active, 409);
+        if (! $project->clone_url) {
+            return back()->with('error', 'Set the project’s clone URL first.');
+        }
+        $task = $queue->enqueue('clone', $project->id);
+
+        return $task->refresh()->status === 'failed' ? back()->with('error', 'Could not dispatch cache cloning.') : back()->with('status', 'Repository clone queued.');
+    }
+
+    public function sizeLabels()
+    {
+        return view('dashboard.size-labels', ['policy' => SizeLabelPolicy::current(), 'counts' => MergeRequestSizeResult::selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status')]);
+    }
+
+    public function saveSizeLabels(Request $request, SizeLabels $sizes)
+    {
+        $input = $request->validate(['enabled' => 'required|boolean', 'xs_max' => 'required|integer|min:0|max:4294967295', 's_max' => 'required|integer|gt:xs_max|max:4294967295',
+            'm_max' => 'required|integer|gt:s_max|max:4294967295', 'l_max' => 'required|integer|gt:m_max|max:4294967295']);
+        SizeLabelPolicy::current();
+        $changed = DB::transaction(function () use ($input) {
+            $policy = SizeLabelPolicy::lockForUpdate()->findOrFail(1);
+            $policy->fill($input);
+            if (! $policy->isDirty()) {
+                return false;
+            }
+            $policy->revision++;
+            $policy->save();
+
+            return true;
+        });
+        if ($changed) {
+            $sizes->backfill();
+        }
+
+        return to_route('sizes')->with('status', 'Size-label policy saved.');
+    }
+
+    public function relabel(SizeLabels $sizes)
+    {
+        return to_route('sizes')->with('status', $sizes->backfill(force: true).' size-label jobs queued.');
+    }
+
+    private function url(string $url, string $field): string
+    {
+        try {
+            return GitRemote::httpUrl($url);
+        } catch (RemoteFailure $exception) {
+            throw ValidationException::withMessages([$field => $exception->getMessage()]);
+        }
+    }
+}
