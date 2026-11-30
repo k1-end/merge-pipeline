@@ -5,12 +5,15 @@ namespace App\Http\Controllers;
 use App\Models\AiProvider;
 use App\Models\GitSource;
 use App\Models\MergeRequestSizeResult;
+use App\Models\PipelineTask;
 use App\Models\Project;
 use App\Models\SizeLabelPolicy;
+use App\Services\OpenCodeSettings;
 use App\Services\Remote\GitRemote;
 use App\Services\Remote\RemoteFailure;
 use App\Services\SizeLabels;
 use App\Services\TaskQueue;
+use DomainException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -74,7 +77,13 @@ class SettingsController
 
     public function providerForm(?AiProvider $provider = null)
     {
-        return view('dashboard.provider-form', ['provider' => $provider ?? new AiProvider, 'types' => AiProvider::TYPES]);
+        $provider ??= new AiProvider;
+        $test = $provider->exists && $provider->provider_type === 'opencode'
+            ? PipelineTask::where('operation', 'opencode-test')->where('subject_id', $provider->id)->latest()->latest('id')->first()
+            : null;
+
+        return view('dashboard.provider-form', ['provider' => $provider, 'types' => AiProvider::TYPES, 'connectionTest' => $test,
+            'openCodeEndpoints' => OpenCodeSettings::allowedEndpoints(), 'reasoningEfforts' => OpenCodeSettings::EFFORTS]);
     }
 
     public function saveProvider(Request $request, ?AiProvider $provider = null)
@@ -83,23 +92,21 @@ class SettingsController
         $input = $request->validate(['name' => ['required', 'string', 'max:100', Rule::unique('ai_providers')->ignore($provider->id)],
             'provider_type' => ['required', Rule::in(AiProvider::TYPES)], 'model_name' => 'required|string|max:255', 'api_base_url' => 'nullable|string|max:500',
             'api_key' => 'nullable|string|max:4096', 'temperature' => 'required|numeric|between:0,2', 'max_tokens_per_request' => 'required|integer|min:1|max:1000000',
+            'opencode_transport' => ['nullable', Rule::in(array_keys(OpenCodeSettings::PACKAGES))],
+            'opencode_reasoning_effort' => ['nullable', Rule::in(OpenCodeSettings::EFFORTS)],
+            'opencode_headers' => 'nullable|string|max:12000', 'opencode_clear_headers' => 'sometimes|boolean',
             'input_cost_per_million' => 'required|numeric|between:0,999999', 'output_cost_per_million' => 'required|numeric|between:0,999999',
             'is_active' => 'required|boolean', 'is_default' => 'required|boolean', 'system_prompt' => 'nullable|string|max:12000', 'review_prompt_template' => 'nullable|string|max:12000']);
         $input['api_base_url'] = empty($input['api_base_url']) ? null : $this->url($input['api_base_url'], 'api_base_url');
         if (in_array($input['provider_type'], ['ollama', 'vllm', 'custom'], true) && ! $input['api_base_url']) {
             throw ValidationException::withMessages(['api_base_url' => 'Configure the endpoint for this provider.']);
         }
-        if ($input['provider_type'] === 'opencode' && ! preg_match('~\A[\w.-]+/[\w./:-]+(?:\#[\w.-]+)?\z~', $input['model_name'])) {
+        if ($input['provider_type'] === 'opencode' && ! preg_match(OpenCodeSettings::MODEL_PATTERN, $input['model_name'])) {
             throw ValidationException::withMessages(['model_name' => 'Use OpenCode’s provider/model format.']);
         }
-        if (empty($input['api_key'])) {
-            if ($provider->exists && ($provider->api_base_url !== $input['api_base_url'] || $provider->provider_type !== $input['provider_type'])) {
-                $input['api_key'] = null;
-            } else {
-                unset($input['api_key']);
-            }
-        }
         DB::transaction(function () use ($provider, $input) {
+            $provider = $provider->exists ? AiProvider::lockForUpdate()->findOrFail($provider->id) : $provider;
+            $input = $this->providerCredentials($provider, $input);
             if ($input['is_default']) {
                 AiProvider::where('is_default', true)->update(['is_default' => false]);
             }
@@ -107,6 +114,64 @@ class SettingsController
         });
 
         return to_route('providers')->with('status', 'AI provider saved.');
+    }
+
+    private function providerCredentials(AiProvider $provider, array $input): array
+    {
+        $transport = $input['provider_type'] === 'opencode' ? ($input['opencode_transport'] ?? null) : null;
+        $managed = $transport !== null;
+        $sameDestination = $provider->exists && $provider->provider_type === $input['provider_type']
+            && $provider->api_base_url === $input['api_base_url'] && $provider->hasManagedOpenCode() === $managed;
+        if ($managed) {
+            if (! OpenCodeSettings::isAllowedEndpoint($input['api_base_url'])) {
+                throw ValidationException::withMessages(['api_base_url' => 'Choose a deployment-approved HTTPS endpoint for OpenCode.']);
+            }
+            if (! OpenCodeSettings::isManagedModel($input['model_name'])) {
+                throw ValidationException::withMessages(['model_name' => 'Enter a provider/model ID without a variant. Set reasoning effort below.']);
+            }
+            $key = $input['api_key'] ?? ($sameDestination ? $provider->api_key : null);
+            if (! is_string($key) || $key === '' || ! OpenCodeSettings::isLiteral($key)) {
+                throw ValidationException::withMessages(['api_key' => 'Enter a literal, single-line API key. Re-enter it when switching endpoints.']);
+            }
+        }
+        if (($input['api_key'] ?? null) === null) {
+            $input['api_key'] = null;
+            if ($sameDestination) {
+                unset($input['api_key']);
+            }
+        }
+
+        $headers = $input['opencode_headers'] ?? null;
+        if (! $managed || ($input['opencode_clear_headers'] ?? false)) {
+            $input['opencode_headers'] = null;
+        } elseif ($headers !== null) {
+            try {
+                $input['opencode_headers'] = OpenCodeSettings::parseHeaders($headers) ?: null;
+            } catch (DomainException $error) {
+                throw ValidationException::withMessages(['opencode_headers' => $error->getMessage()]);
+            }
+        } elseif ($sameDestination) {
+            unset($input['opencode_headers']);
+        } else {
+            $input['opencode_headers'] = null;
+        }
+
+        unset($input['opencode_clear_headers']);
+        $input['opencode_transport'] = $transport;
+        $input['opencode_reasoning_effort'] = $managed ? ($input['opencode_reasoning_effort'] ?? null) : null;
+
+        return $input;
+    }
+
+    public function testOpenCodeProvider(AiProvider $provider, TaskQueue $queue)
+    {
+        abort_unless($provider->provider_type === 'opencode' && $provider->is_active, 409);
+        $task = $queue->enqueueUnique('opencode-test', $provider->id);
+        $redirect = to_route('providers.edit', $provider);
+
+        return $task?->refresh()->status === 'failed'
+            ? $redirect->with('error', $task->error_message)
+            : $redirect->with('status', $task ? 'Connection test requested. Refresh this page to check the result.' : 'A connection test is already in progress.');
     }
 
     public function projects()

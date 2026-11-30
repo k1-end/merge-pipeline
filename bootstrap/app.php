@@ -11,5 +11,5 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->validateCsrfTokens(except: ['webhooks/gitlab/*', 'webhooks/github/*']);
         $middleware->alias(['staff' => RequireStaff::class]);
     })
-    ->withExceptions(fn (Exceptions $exceptions) => $exceptions->dontFlash(['access_token', 'webhook_secret', 'api_key']))
+    ->withExceptions(fn (Exceptions $exceptions) => $exceptions->dontFlash(['access_token', 'webhook_secret', 'api_key', 'opencode_headers']))
     ->create();

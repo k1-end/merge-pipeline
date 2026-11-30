@@ -7,7 +7,9 @@ use App\Models\MergeRequest;
 use App\Services\Remote\GitRemote;
 use DomainException;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
 use RuntimeException;
 use Symfony\Component\Process\Exception\ProcessTimedOutException;
 use Symfony\Component\Process\Process;
@@ -89,10 +91,36 @@ class AiReviewRunner
         // Use a trusted working directory: the reviewed repository must never supply agent settings,
         // plugins, hooks, symlinks, or executable input to OpenCode.
         $attachment = $scratch.'/review.diff';
-        $output = $scratch.'/output.jsonl';
         if (file_put_contents($attachment, $diff) !== strlen($diff)) {
             throw new DomainException('Could not prepare the OpenCode diff attachment.');
         }
+
+        return $this->runOpenCode($provider, $scratch, $message, $log, $cancelled, $attachment);
+    }
+
+    public function testOpenCodeConnection(AiProvider $provider): void
+    {
+        if ($provider->provider_type !== 'opencode' || ! $provider->is_active) {
+            throw new DomainException('The OpenCode provider is no longer active.');
+        }
+        $scratch = sys_get_temp_dir().'/pipeline-opencode-test-'.Str::uuid();
+        File::ensureDirectoryExists($scratch, 0700);
+        try {
+            $result = $this->runOpenCode($provider, $scratch, 'Acknowledge this connection test.', fn () => null, fn () => false);
+            if (trim($result['content']) === '') {
+                throw new DomainException('OpenCode completed without returning model text.');
+            }
+        } finally {
+            File::deleteDirectory($scratch);
+        }
+    }
+
+    private function runOpenCode(AiProvider $provider, string $scratch, string $message, callable $log, callable $cancelled, ?string $attachment = null): array
+    {
+        $managed = $provider->hasManagedOpenCode();
+        $connectionTest = $attachment === null;
+        $configPath = $managed || $connectionTest ? (new OpenCodeSettings)->write($provider, $scratch, $connectionTest) : null;
+        $output = $scratch.'/output.jsonl';
         $spool = fopen($output, 'wb');
         if (! $spool) {
             throw new DomainException('Could not spool OpenCode output.');
@@ -106,17 +134,36 @@ class AiReviewRunner
         }
         $env['OPENCODE_CONFIG_DIR'] = config('pipeline.opencode.config_dir');
         $env['OPENCODE_DISABLE_PROJECT_CONFIG'] = 'true';
-        $process = new Process([config('pipeline.opencode.binary'), 'run', '--standalone', '--archived', '--title=Merge Pipeline review', '--agent', config('pipeline.opencode.agent'), '--model='.$provider->model_name, '--format=json', '--file='.$attachment, '--', $message], $scratch, $env, timeout: config('pipeline.opencode.timeout'));
+        if ($configPath !== null) {
+            $env['OPENCODE_CONFIG'] = $configPath;
+        }
+        if ($managed) {
+            // Use deployment-owned agent settings, but not global user/provider configuration or saved accounts.
+            $env['XDG_CONFIG_HOME'] = $scratch.'/config';
+            $env['XDG_DATA_HOME'] = $scratch.'/data';
+            $env['XDG_STATE_HOME'] = $scratch.'/state';
+        }
+        $agent = $connectionTest ? OpenCodeSettings::CONNECTION_TEST_AGENT : config('pipeline.opencode.agent');
+        $command = [config('pipeline.opencode.binary'), 'run', '--standalone', '--archived',
+            '--title=Merge Pipeline '.($connectionTest ? 'connection test' : 'review'), '--agent', $agent,
+            '--model='.$provider->model_name, '--format=json'];
+        if ($attachment !== null) {
+            $command[] = '--file='.$attachment;
+        }
+        $process = new Process([...$command, '--', $message], $scratch, $env,
+            timeout: $connectionTest ? 30 : config('pipeline.opencode.timeout'));
         // Keep Symfony's copy of the stream bounded; spool raw bytes for JSONL parsing.
         try {
-            $process->start(function (string $stream, string $data) use ($spool, $log, $process) {
+            $process->start(function (string $stream, string $data) use ($spool, $log, $process, $managed) {
                 if ($stream === Process::OUT) {
                     fwrite($spool, $data);
                     $process->clearOutput();
                 } else {
                     $process->clearErrorOutput();
                 }
-                $log($stream === Process::OUT ? 'stdout' : 'stderr', $data);
+                if (! $managed) {
+                    $log($stream === Process::OUT ? 'stdout' : 'stderr', $data);
+                }
             });
             while ($process->isRunning()) {
                 if ($cancelled()) {
@@ -126,6 +173,9 @@ class AiReviewRunner
                 usleep(250_000);
             }
         } catch (ProcessTimedOutException) {
+            if ($connectionTest) {
+                throw new DomainException('The OpenCode connection test timed out.');
+            }
             throw new RuntimeException('OpenCode review timed out.');
         } finally {
             try {
@@ -134,12 +184,11 @@ class AiReviewRunner
                 fclose($spool);
             }
         }
-        if (! $process->isSuccessful()) {
-            throw new RuntimeException('OpenCode review did not complete successfully.');
-        }
         $events = new \SplFileObject($output);
         $content = '';
         $count = $input = $completion = 0;
+        $errorStatus = null;
+        $errored = false;
         foreach ($events as $line) {
             if (! is_string($line) || trim($line) === '') {
                 continue;
@@ -150,6 +199,10 @@ class AiReviewRunner
             }
             $count++;
             $properties = $event['properties'] ?? [];
+            if (($event['type'] ?? null) === 'error') {
+                $errored = true;
+                $errorStatus = $event['error']['status'] ?? null;
+            }
             $part = $event['part'] ?? $properties['part'] ?? $event;
             if (in_array($part['type'] ?? '', ['text', 'assistant.text'], true)) {
                 $content .= $part['text'] ?? $part['content'] ?? '';
@@ -157,6 +210,23 @@ class AiReviewRunner
             $usage = $properties['usage'] ?? $event['usage'] ?? $part['tokens'] ?? [];
             $input = (int) ($usage['input_tokens'] ?? $usage['prompt_tokens'] ?? $usage['input'] ?? $input);
             $completion = (int) ($usage['output_tokens'] ?? $usage['completion_tokens'] ?? $usage['output'] ?? $completion);
+        }
+
+        if (! $process->isSuccessful() || $errored) {
+            if (in_array($errorStatus, [401, 403], true)) {
+                throw new DomainException('OpenCode authentication failed. Check the API key and gateway headers.');
+            }
+            if ($connectionTest) {
+                throw new DomainException('OpenCode could not complete the connection test. Check the endpoint, transport, and model ID.');
+            }
+
+            throw new RuntimeException('OpenCode review did not complete successfully.');
+        }
+        if ($managed) {
+            // Do not persist a credential if an upstream echoes it in successful response text.
+            $secrets = [$provider->api_key, ...array_values($provider->opencode_headers ?? [])];
+            usort($secrets, static fn ($a, $b) => strlen($b) <=> strlen($a));
+            $content = str_replace($secrets, '[redacted]', $content);
         }
 
         return ['content' => $content, 'raw' => ['event_count' => $count], 'input' => $input, 'output' => $completion];

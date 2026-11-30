@@ -56,6 +56,7 @@ Route::prefix('dashboard')->middleware(['auth', 'staff'])->group(function () {
         Route::post('providers/add', 'saveProvider');
         Route::get('providers/{provider}/edit', 'providerForm')->whereNumber('provider')->name('providers.edit');
         Route::post('providers/{provider}/edit', 'saveProvider')->whereNumber('provider');
+        Route::post('providers/{provider}/test', 'testOpenCodeProvider')->whereNumber('provider')->middleware('throttle:5,1')->name('providers.test');
         Route::get('projects', 'projects')->name('projects');
         Route::get('projects/add', 'projectForm')->name('projects.add');
         Route::post('projects/add', 'saveProject');

@@ -24,9 +24,19 @@ This port uses a **fresh database and Redis namespace**. It does not import Djan
 ## Integrations
 
 - **Git webhooks:** use `/webhooks/github/{source_id}/` for pull request and discussion events, or `/webhooks/gitlab/{source_id}/` for merge request and note events. GitHub signs the raw body with HMAC-SHA256; GitLab uses its secret-token header. Polling and reconciliation cover missed events.
-- **AI reviews:** Anthropic and OpenAI-compatible providers use HTTP. OpenCode uses 2.3+ and a model in `provider/model` format. For OpenCode, choose **Clone cache** on the project first, and configure the provider in the worker's dedicated OpenCode data/config (for example, `docker compose run --rm worker opencode --standalone auth login`). Keep developer home directories out of the worker. The worker prepares a temporary pinned Git worktree, then attaches its diff to the review agent in a separate scratch directory. The agent does not execute tools or load configuration from the reviewed repository.
+- **AI reviews:** Anthropic and OpenAI-compatible providers use HTTP. OpenCode uses 2.3+ and a model in `provider/model` format. See [Configure OpenCode](#configure-opencode) for panel and worker setups.
 - **Publishing:** automatic reviewing and automatic inline publishing are separate opt-in project settings. Publishing refuses stale diffs, recovers already-posted comments by marker, and records a reason when a finding cannot be anchored. The dashboard can resolve a finding locally without changing remote discussion state. See [inline review comments](docs/inline-review-comments.md).
 - **Size labels:** a dedicated `size-labeling` worker replaces only `size/*` labels. Staff can change the XS–XL thresholds and queue relabels from the dashboard.
+
+### Configure OpenCode
+
+Under **AI providers**, add a provider of type `opencode`. Enter the model as `provider/model`, then choose either **OpenAI Responses API** or **OpenAI Chat Completions API** under **OpenCode settings**. Enter the approved HTTPS API base URL, API key, and any required `X-` gateway headers as a JSON object. Reasoning effort is optional. Saved keys and headers are encrypted and not displayed; changing the endpoint requires a new key and does not carry over saved headers.
+
+Panel configuration is limited to deployment-approved destinations. It defaults to `https://api.openai.com/v1`. To trust a custom gateway, set `OPENCODE_ALLOWED_ENDPOINTS` to a comma-separated list of exact HTTPS base URLs in the deployment `.env` and apply the Compose environment change. Only allow gateways that can receive the reviewed code and credentials. No restart is needed for subsequent edits made in the panel.
+
+Save the provider and click **Test connection** on its edit page. The worker sends a short prompt with no repository data. Refresh the page to see the result. Then assign the provider to a project or mark it as the default, and use **Clone cache** on the project before running a review.
+
+For OAuth or other providers that require a configuration on disk, choose **Use existing worker configuration**. Use the worker's dedicated OpenCode data/config (for example, `docker compose run --rm worker opencode --standalone auth login`); don't mount a developer home. Both modes use the deployment's review agent and attach a pinned diff from a separate scratch directory. The agent does not execute tools or load configuration from the reviewed repository.
 
 ## Local development and verification
 

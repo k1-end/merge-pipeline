@@ -2,12 +2,14 @@
 
 namespace App\Jobs;
 
+use App\Models\AiProvider;
 use App\Models\GitSource;
 use App\Models\MergeRequest;
 use App\Models\PipelineTask;
 use App\Models\Project;
 use App\Models\Review;
 use App\Models\WebhookEvent;
+use App\Services\AiReviewRunner;
 use App\Services\Remote\RemoteFailure;
 use App\Services\RepositoryCache;
 use App\Services\Reviews;
@@ -50,6 +52,7 @@ class PipelineJob implements ShouldQueue
                 'webhook' => $sync->webhook(WebhookEvent::findOrFail($task->subject_id)),
                 'size' => $sizes->apply(MergeRequest::findOrFail($task->subject_id), $this->automatic),
                 'review' => $reviews->run(Review::findOrFail($task->subject_id)),
+                'opencode-test' => app(AiReviewRunner::class)->testOpenCodeConnection(AiProvider::findOrFail($task->subject_id)),
                 'comments' => $reviews->publish(Review::findOrFail($task->subject_id), $this->automatic),
                 'clone' => $this->clone(Project::findOrFail($task->subject_id), $cache),
                 default => throw new DomainException('Unknown pipeline operation.'),

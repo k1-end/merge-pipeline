@@ -7,13 +7,15 @@ use App\Models\GitSource;
 use App\Services\AiReviewRunner;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\File;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\Process\Process;
 
 class WorktreeReviewTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_opencode_receives_one_pinned_diff_without_loading_the_reviewed_checkout(): void
+    #[DataProvider('providerModes')]
+    public function test_opencode_receives_one_pinned_diff_without_loading_the_reviewed_checkout(bool $managed): void
     {
         $temp = sys_get_temp_dir().'/pipeline-worktree-tests-'.bin2hex(random_bytes(8));
         File::ensureDirectoryExists($temp);
@@ -49,6 +51,15 @@ class WorktreeReviewTest extends TestCase
                     || ! str_contains($diff ?? '', '+pinned content') || str_contains($diff ?? '', 'later branch tip')) {
                     exit(8);
                 }
+                $safeConfig = getenv('OPENCODE_CONFIG');
+                if ($safeConfig !== false) {
+                    $provider = json_decode(file_get_contents($safeConfig), true)['providers']['local'];
+                    if ($provider['settings']['apiKey'] !== 'example-secret' || dirname($safeConfig) !== getcwd()
+                        || ! str_starts_with(getenv('XDG_CONFIG_HOME'), getcwd().'/')) {
+                        exit(9);
+                    }
+                    echo json_encode(['type' => 'reasoning', 'text' => 'example-secret'])."\n";
+                }
                 echo json_encode(['type' => 'reasoning', 'text' => 'not review output'])."\n";
                 echo json_encode(['type' => 'text', 'part' => ['type' => 'text', 'text' => '{"summary":"Pinned","findings":[]}']])."\n";
                 echo json_encode(['type' => 'step_finish', 'part' => ['tokens' => ['input' => 9, 'output' => 3]]])."\n";
@@ -56,6 +67,10 @@ class WorktreeReviewTest extends TestCase
             chmod($script, 0700);
             config(['pipeline.repository_cache' => $temp, 'pipeline.opencode.binary' => $script]);
             $provider = new AiProvider(['name' => 'Fixture', 'provider_type' => 'opencode', 'model_name' => 'local/fake']);
+            if ($managed) {
+                config(['pipeline.opencode.allowed_endpoints' => ['https://example.test/v1']]);
+                $provider->fill(['opencode_transport' => 'chat', 'api_base_url' => 'https://example.test/v1', 'api_key' => 'example-secret']);
+            }
             $mr = $project->mergeRequests()->make(['title' => 'Fixture', 'source_branch' => 'main', 'target_branch' => 'main']);
             $log = '';
             $result = app(AiReviewRunner::class)->run($provider, $mr, ['revision' => ['base_sha' => $base, 'head_sha' => $head], 'changes' => []], function (string $stream, string $data) use (&$log) {
@@ -64,12 +79,21 @@ class WorktreeReviewTest extends TestCase
             $this->assertSame('{"summary":"Pinned","findings":[]}', $result['content']);
             $this->assertSame($base, $result['merge_base_sha']);
             $this->assertSame(9, $result['input']);
-            $this->assertStringContainsString('not review output', $log);
+            if ($managed) {
+                $this->assertSame('', $log);
+            } else {
+                $this->assertStringContainsString('not review output', $log);
+            }
             $this->assertStringNotContainsString('checkout', $this->runGit($bare, 'worktree', 'list', '--porcelain'));
             $this->assertSame('', $this->runGit($bare, 'for-each-ref', 'refs/merge-pipeline'));
         } finally {
             File::deleteDirectory($temp);
         }
+    }
+
+    public static function providerModes(): array
+    {
+        return ['worker configuration' => [false], 'panel configuration' => [true]];
     }
 
     private function runGit(string $dir, string ...$arguments): string
