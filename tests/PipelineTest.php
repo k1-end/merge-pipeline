@@ -21,7 +21,18 @@ class PipelineTest extends TestCase
         $user = User::create(['name' => 'User', 'email' => 'user@example.test', 'password' => 'not-a-real-password']);
         $this->actingAs($user)->get('/dashboard/')->assertForbidden();
         $user->forceFill(['is_staff' => true])->save();
+        $this->withoutVite();
         $this->get('/dashboard/')->assertOk()->assertSee('Merge Pipeline');
+        $manifest = public_path('build/manifest.json');
+        $this->get('/dashboard', [
+            'X-Inertia' => 'true',
+            'X-Inertia-Version' => is_file($manifest) ? hash_file('xxh128', $manifest) : '',
+        ])
+            ->assertOk()
+            ->assertHeader('X-Inertia', 'true')
+            ->assertJsonPath('component', 'Dashboard')
+            ->assertJsonPath('props.metrics.active', 0)
+            ->assertJsonPath('props.actions.queue', '/dashboard/queue-status');
     }
 
     public function test_webhook_verifies_raw_bytes_and_deduplicates_delivery(): void

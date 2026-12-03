@@ -2,6 +2,9 @@
 .env.*
 !.env.example
 /vendor/
+/node_modules/
+/public/build/
+/public/hot
 /storage/repositories/
 /database/*.sqlite*
 /.phpunit.cache/

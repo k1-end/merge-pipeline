@@ -5,6 +5,7 @@
     "license": "proprietary",
     "require": {
         "php": "^8.5",
+        "inertiajs/inertia-laravel": "^3.0",
         "laravel/framework": "^13.0",
         "predis/predis": "^3.0"
     },

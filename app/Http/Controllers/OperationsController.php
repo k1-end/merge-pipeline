@@ -13,21 +13,55 @@ use App\Services\Reviews;
 use App\Services\SyncSchedule;
 use App\Services\SyncService;
 use App\Services\TaskQueue;
+use App\Support\ServerTime;
 use DomainException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use Inertia\Inertia;
 
 class OperationsController
 {
-    public function dashboard()
+    public function dashboard(Request $request)
     {
-        return view('dashboard.home', [
-            'active' => Project::where('is_active', true)->count(), 'open' => MergeRequest::where('state', 'opened')->count(),
-            'pending' => Review::where('status', 'pending')->count(), 'unresolved' => ReviewComment::whereNull('resolved_at')->count(),
-            'recent' => MergeRequest::with('project', 'latestReview')->latest('opened_at')->limit(8)->get(),
-            'reviews' => Review::with('mergeRequest', 'provider')->latest()->limit(6)->get(), 'tasks' => $this->jobs(),
+        return Inertia::render('Dashboard', [
+            'metrics' => [
+                'active' => Project::where('is_active', true)->count(),
+                'open' => MergeRequest::where('state', 'opened')->count(),
+                'pending' => Review::where('status', 'pending')->count(),
+                'unresolved' => ReviewComment::whereNull('resolved_at')->count(),
+            ],
+            'recent' => MergeRequest::with('project')->latest('opened_at')->limit(8)->get()->map(fn (MergeRequest $mr) => [
+                'id' => $mr->id,
+                'url' => route('mrs.show', $mr, absolute: false),
+                'title' => "{$mr->project->full_name} #{$mr->external_iid} — {$mr->title}",
+                'status' => $mr->state,
+                'time' => ServerTime::format($mr->opened_at),
+            ]),
+            'reviews' => Review::with('mergeRequest', 'provider')->latest()->limit(6)->get()->map(fn (Review $review) => [
+                'id' => $review->id,
+                'url' => route('reviews.show', $review, absolute: false),
+                'title' => $review->mergeRequest->title,
+                'status' => $review->status,
+                'provider' => $review->provider->name,
+                'time' => ServerTime::format($review->created_at),
+            ]),
+            'tasks' => $this->jobs()->map->only(['id', 'operation', 'subject_id', 'status']),
+            'clock' => ['zone' => ServerTime::zone(), 'text' => ServerTime::format(now())],
+            'flash' => $request->session()->only(['status', 'error']),
+            'actions' => [
+                'sync' => route('sync', absolute: false),
+                'queue' => route('queue', absolute: false),
+                'cancel' => route('queue.cancel', ['task' => '__task__'], absolute: false),
+                'logout' => route('logout', absolute: false),
+            ],
+            'navigation' => collect([
+                'Operations' => ['dashboard' => 'Overview', 'mrs' => 'Merge requests', 'reviews' => 'Reviews', 'sync.logs' => 'Sync logs'],
+                'Configuration' => ['projects' => 'Projects', 'sources' => 'Git sources', 'providers' => 'AI providers', 'sizes' => 'Size labels'],
+            ])->map(fn (array $links) => collect($links)->mapWithKeys(fn (string $label, string $name) => [
+                $name => ['label' => $label, 'url' => route($name, absolute: false)],
+            ])),
         ]);
     }
 

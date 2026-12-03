@@ -6,6 +6,7 @@ use App\Http\Controllers\SettingsController;
 use App\Http\Controllers\WebhookController;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
+use Inertia\Middleware as InertiaMiddleware;
 
 Route::redirect('/', '/dashboard', 302);
 Route::get('health', function () {
@@ -26,7 +27,7 @@ Route::redirect('admin', '/dashboard')->middleware(['auth', 'staff']);
 
 Route::prefix('dashboard')->middleware(['auth', 'staff'])->group(function () {
     Route::controller(OperationsController::class)->group(function () {
-        Route::get('/', 'dashboard')->name('dashboard');
+        Route::get('/', 'dashboard')->middleware(InertiaMiddleware::class)->name('dashboard');
         Route::get('queue-status', 'queueStatus')->name('queue');
         Route::post('queue-status/jobs/{task}/cancel', 'cancel')->whereUuid('task')->name('queue.cancel');
         Route::post('sync', 'sync')->name('sync');

@@ -40,7 +40,9 @@ For OAuth or other providers that require a configuration on disk, choose **Use 
 
 ## Local development and verification
 
-With PHP 8.5, Composer, Git, MySQL and Redis, point `.env` at your local services, run `composer install`, and generate `APP_KEY` with `php artisan key:generate`. Then run `php artisan migrate`, create a staff user, and start the web and background processes:
+With PHP 8.5, Composer, Node.js 24, Git, MySQL and Redis, point `.env` at your local services, run `composer install`, `npm ci`, and `npm run build`, and generate `APP_KEY` with `php artisan key:generate`. Use `npm run dev` while editing the React dashboard for live asset updates. Docker builds the frontend assets automatically.
+
+Then run `php artisan migrate`, create a staff user, and start the web and background processes:
 
 ```sh
 php artisan serve
