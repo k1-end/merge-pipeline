@@ -53,3 +53,4 @@ Schedule::command('pipeline:sync')->everyFifteenMinutes()->withoutOverlapping(10
 Schedule::command('pipeline:sync --stale')->everySixHours()->withoutOverlapping(10)->onOneServer();
 Schedule::command('pipeline:size-backfill')->everyFifteenMinutes()->withoutOverlapping(10)->onOneServer();
 Schedule::command('pipeline:prune-webhooks')->dailyAt('03:00')->withoutOverlapping(10)->onOneServer();
+Schedule::command('horizon:snapshot')->everyFiveMinutes()->onOneServer();

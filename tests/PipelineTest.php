@@ -63,6 +63,20 @@ class PipelineTest extends TestCase
             ->assertJsonPath('props.actions.queue', '/dashboard/queue-status');
     }
 
+    public function test_horizon_dashboard_and_api_require_staff_even_in_local_environment(): void
+    {
+        $this->app->instance('env', 'local');
+        $this->get('/horizon')->assertRedirect('/admin/login');
+        $this->getJson('/horizon/api/stats')->assertUnauthorized();
+
+        $user = User::create(['name' => 'User', 'email' => 'user@example.test', 'password' => 'not-a-real-password']);
+        $this->actingAs($user)->get('/horizon')->assertForbidden();
+        $this->getJson('/horizon/api/stats')->assertForbidden();
+
+        $user->forceFill(['is_staff' => true])->save();
+        $this->get('/horizon')->assertOk()->assertSee('<title>Horizon', false);
+    }
+
     public function test_webhook_verifies_raw_bytes_and_deduplicates_delivery(): void
     {
         Queue::fake();

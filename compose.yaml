@@ -73,17 +73,13 @@ services:
   worker:
     <<: *app
     build: {context: ., target: worker}
-    command: [php, artisan, queue:work, redis, --queue=default, --timeout=900, --max-time=3600]
+    command: [php, artisan, horizon]
     stop_grace_period: 16m
     volumes:
       - repository_cache:/var/lib/merge-pipeline/repositories
       - opencode_data:/var/www/.local/share/opencode
       - /etc/localtime:/etc/localtime:ro
       - /etc/timezone:/etc/timezone:ro
-  size-labeling-worker:
-    <<: *app
-    command: [php, artisan, queue:work, redis, --queue=size-labeling, --timeout=900, --max-time=3600]
-    stop_grace_period: 16m
   scheduler:
     <<: *app
     command: [php, artisan, schedule:work]

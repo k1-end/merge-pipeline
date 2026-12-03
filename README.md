@@ -46,12 +46,13 @@ Then run `php artisan migrate`, create a staff user, and start the web and backg
 
 ```sh
 php artisan serve
-php artisan queue:work redis --queue=default --timeout=900
-php artisan queue:work redis --queue=size-labeling --timeout=900
+php artisan horizon
 php artisan schedule:work
 ```
 
-The scheduler polls every 15 minutes. `php artisan pipeline:sync` queues an immediate poll; `php artisan pipeline:reconcile --dry-run` reports locally active requests that have closed upstream. The staff-only queue dashboard shows persisted job state and Redis metrics for both queues.
+The scheduler polls every 15 minutes. `php artisan pipeline:sync` queues an immediate poll; `php artisan pipeline:reconcile --dry-run` reports locally active requests that have closed upstream. The staff-only `/horizon` dashboard monitors both Redis queues. One Horizon instance gives `default` and `size-labeling` a dedicated worker each.
+
+When upgrading an existing deployment, let the old queue workers stop gracefully before starting Horizon, and retire the old `size-labeling-worker` container. Keep the existing Redis connection and prefix so queued jobs stay available.
 
 ```sh
 composer test               # PHPUnit with SQLite, fake external providers
