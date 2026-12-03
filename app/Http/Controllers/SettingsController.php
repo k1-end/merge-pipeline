@@ -13,23 +13,44 @@ use App\Services\Remote\GitRemote;
 use App\Services\Remote\RemoteFailure;
 use App\Services\SizeLabels;
 use App\Services\TaskQueue;
+use App\Support\ServerTime;
 use DomainException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
+use Inertia\Inertia;
 
 class SettingsController
 {
     public function sources()
     {
-        return view('dashboard.configuration-list', ['kind' => 'sources', 'items' => GitSource::orderBy('name')->paginate(30)]);
+        return Inertia::render('ConfigurationList', [
+            'kind' => 'sources',
+            'addUrl' => route('sources.add', absolute: false),
+            'items' => GitSource::orderBy('name')->paginate(30)->through(fn (GitSource $source) => [
+                ...$source->only(['id', 'name', 'is_active']),
+                'type' => $source->source_type,
+                'configuration' => $source->base_url,
+                'editUrl' => route('sources.edit', $source, absolute: false),
+                'testUrl' => route('sources.test', $source, absolute: false),
+                'importUrl' => $source->is_active ? route('sources.import', $source, absolute: false) : null,
+            ]),
+        ]);
     }
 
     public function sourceForm(?GitSource $source = null)
     {
-        return view('dashboard.source-form', ['source' => $source ?? new GitSource]);
+        $source ??= new GitSource;
+
+        return Inertia::render('SourceForm', [
+            'values' => $source->only(['name', 'source_type', 'base_url', 'is_active', 'sync_enabled']),
+            'editing' => $source->exists,
+            'action' => $source->exists ? route('sources.edit', $source, absolute: false) : route('sources.add', absolute: false),
+            'backUrl' => route('sources', absolute: false),
+            'webhookUrl' => $source->exists ? url('webhooks/'.$source->source_type.'/'.$source->id).'/' : null,
+        ]);
     }
 
     public function saveSource(Request $request, ?GitSource $source = null)
@@ -72,7 +93,16 @@ class SettingsController
 
     public function providers()
     {
-        return view('dashboard.configuration-list', ['kind' => 'providers', 'items' => AiProvider::orderBy('name')->paginate(30)]);
+        return Inertia::render('ConfigurationList', [
+            'kind' => 'providers',
+            'addUrl' => route('providers.add', absolute: false),
+            'items' => AiProvider::orderBy('name')->paginate(30)->through(fn (AiProvider $provider) => [
+                ...$provider->only(['id', 'name', 'is_active', 'is_default']),
+                'type' => $provider->provider_type,
+                'configuration' => $provider->model_name,
+                'editUrl' => route('providers.edit', $provider, absolute: false),
+            ]),
+        ]);
     }
 
     public function providerForm(?AiProvider $provider = null)
@@ -82,8 +112,27 @@ class SettingsController
             ? PipelineTask::where('operation', 'opencode-test')->where('subject_id', $provider->id)->latest()->latest('id')->first()
             : null;
 
-        return view('dashboard.provider-form', ['provider' => $provider, 'types' => AiProvider::TYPES, 'connectionTest' => $test,
-            'openCodeEndpoints' => OpenCodeSettings::allowedEndpoints(), 'reasoningEfforts' => OpenCodeSettings::EFFORTS]);
+        return Inertia::render('ProviderForm', [
+            'values' => $provider->only([
+                'name', 'provider_type', 'model_name', 'api_base_url', 'opencode_transport', 'opencode_reasoning_effort',
+                'max_tokens_per_request', 'temperature', 'input_cost_per_million', 'output_cost_per_million',
+                'is_active', 'is_default', 'system_prompt', 'review_prompt_template',
+            ]),
+            'editing' => $provider->exists,
+            'action' => $provider->exists ? route('providers.edit', $provider, absolute: false) : route('providers.add', absolute: false),
+            'backUrl' => route('providers', absolute: false),
+            'types' => AiProvider::TYPES,
+            'openCodeEndpoints' => OpenCodeSettings::allowedEndpoints(),
+            'reasoningEfforts' => OpenCodeSettings::EFFORTS,
+            'connection' => $provider->exists && $provider->provider_type === 'opencode' ? [
+                'testUrl' => $provider->is_active ? route('providers.test', $provider, absolute: false) : null,
+                'lastTest' => $test ? [
+                    'status' => ucfirst($test->status),
+                    'time' => $test->created_at->diffForHumans(),
+                    'error' => $test->error_message,
+                ] : null,
+            ] : null,
+        ]);
     }
 
     public function saveProvider(Request $request, ?AiProvider $provider = null)
@@ -176,12 +225,34 @@ class SettingsController
 
     public function projects()
     {
-        return view('dashboard.projects', ['items' => Project::with('source', 'aiProvider')->orderBy('full_name')->paginate(30)]);
+        return Inertia::render('Projects', [
+            'addUrl' => route('projects.add', absolute: false),
+            'sourcesUrl' => route('sources', absolute: false),
+            'items' => Project::with('source', 'aiProvider')->orderBy('full_name')->paginate(30)->through(fn (Project $project) => [
+                ...$project->only(['id', 'full_name', 'is_active', 'auto_review_enabled', 'cache_status', 'cache_error']),
+                'source' => $project->source->name,
+                'provider' => $project->aiProvider?->name ?? 'Default',
+                'synced' => ServerTime::format($project->last_synced_at),
+                'editUrl' => route('projects.edit', $project, absolute: false),
+                'syncUrl' => $project->is_active && $project->source->is_active ? route('projects.sync', $project, absolute: false) : null,
+                'cloneUrl' => $project->is_active && $project->source->is_active && $project->clone_url ? route('projects.clone', $project, absolute: false) : null,
+            ]),
+        ]);
     }
 
     public function projectForm(?Project $project = null)
     {
-        return view('dashboard.project-form', ['project' => $project ?? new Project, 'providers' => AiProvider::where('is_active', true)->orderBy('name')->get(), 'sources' => GitSource::orderBy('name')->get()]);
+        $project ??= new Project(['default_branch' => 'main']);
+
+        return Inertia::render('ProjectForm', [
+            'values' => $project->only(['clone_url', 'ai_provider_id', 'is_active', 'auto_review_enabled', 'review_on_draft', 'auto_post_comments_enabled', 'default_branch']),
+            'title' => $project->exists ? 'Edit '.$project->full_name : 'Add project',
+            'editing' => $project->exists,
+            'action' => $project->exists ? route('projects.edit', $project, absolute: false) : route('projects.add', absolute: false),
+            'backUrl' => route('projects', absolute: false),
+            'providers' => AiProvider::where('is_active', true)->orderBy('name')->get(['id', 'name']),
+            'sources' => $project->exists ? [] : GitSource::orderBy('name')->get(['id', 'name']),
+        ]);
     }
 
     public function saveProject(Request $request, ?Project $project = null)
@@ -233,7 +304,12 @@ class SettingsController
 
     public function sizeLabels()
     {
-        return view('dashboard.size-labels', ['policy' => SizeLabelPolicy::current(), 'counts' => MergeRequestSizeResult::selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status')]);
+        return Inertia::render('SizeLabels', [
+            'policy' => SizeLabelPolicy::current()->only(['revision', 'enabled', 'xs_max', 's_max', 'm_max', 'l_max']),
+            'counts' => MergeRequestSizeResult::selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status'),
+            'action' => route('sizes', absolute: false),
+            'relabelUrl' => route('sizes.relabel', absolute: false),
+        ]);
     }
 
     public function saveSizeLabels(Request $request, SizeLabels $sizes)

@@ -23,7 +23,7 @@ use Inertia\Inertia;
 
 class OperationsController
 {
-    public function dashboard(Request $request)
+    public function dashboard()
     {
         return Inertia::render('Dashboard', [
             'metrics' => [
@@ -49,19 +49,11 @@ class OperationsController
             ]),
             'tasks' => $this->jobs()->map->only(['id', 'operation', 'subject_id', 'status']),
             'clock' => ['zone' => ServerTime::zone(), 'text' => ServerTime::format(now())],
-            'flash' => $request->session()->only(['status', 'error']),
             'actions' => [
                 'sync' => route('sync', absolute: false),
                 'queue' => route('queue', absolute: false),
                 'cancel' => route('queue.cancel', ['task' => '__task__'], absolute: false),
-                'logout' => route('logout', absolute: false),
             ],
-            'navigation' => collect([
-                'Operations' => ['dashboard' => 'Overview', 'mrs' => 'Merge requests', 'reviews' => 'Reviews', 'sync.logs' => 'Sync logs'],
-                'Configuration' => ['projects' => 'Projects', 'sources' => 'Git sources', 'providers' => 'AI providers', 'sizes' => 'Size labels'],
-            ])->map(fn (array $links) => collect($links)->mapWithKeys(fn (string $label, string $name) => [
-                $name => ['label' => $label, 'url' => route($name, absolute: false)],
-            ])),
         ]);
     }
 
@@ -85,7 +77,13 @@ class OperationsController
 
     public function syncLogs()
     {
-        return view('dashboard.sync-logs', ['logs' => SyncLog::latest('id')->paginate(30)]);
+        return Inertia::render('SyncLogs', ['items' => SyncLog::latest('id')->paginate(30)->through(fn (SyncLog $log) => [
+            ...$log->only(['id', 'project_id', 'operation', 'status']),
+            'new' => $log->counts['new_mrs'] ?? 0,
+            'updated' => $log->counts['updated_mrs'] ?? 0,
+            'errors' => implode(' · ', $log->counts['errors'] ?? []),
+            'started' => ServerTime::format($log->created_at),
+        ])]);
     }
 
     public function mergeRequests(Request $request)
@@ -93,14 +91,52 @@ class OperationsController
         $filters = $this->filters($request);
         $filters += ['status' => 'opened'];
 
-        return view('dashboard.merge-requests', ['items' => $this->filtered($filters)->with('project', 'latestReview', 'sizeResult')->latest('external_updated_at')->latest('id')->paginate(30)->withQueryString(), 'projects' => Project::orderBy('full_name')->get(), 'filters' => $filters]);
+        $items = $this->filtered($filters)->with('project', 'latestReview', 'sizeResult')->latest('external_updated_at')->latest('id')->paginate(30)->withQueryString();
+
+        return Inertia::render('MergeRequests', [
+            'items' => $items->through(fn (MergeRequest $mr) => [
+                ...$mr->only(['id', 'external_iid', 'title', 'author_username', 'state']),
+                'url' => route('mrs.show', $mr, absolute: false),
+                'project' => $mr->project->full_name,
+                'size' => $mr->sizeResult?->label,
+                'latestReview' => $mr->latestReview ? $this->reviewLink($mr->latestReview) : null,
+                'updated' => ServerTime::format($mr->external_updated_at),
+            ]),
+            'projects' => Project::orderBy('full_name')->get(['id', 'full_name']),
+            'filters' => $filters,
+            'listUrl' => route('mrs', absolute: false),
+            'reviewFilteredUrl' => route('mrs.review-filtered', absolute: false),
+        ]);
     }
 
     public function mergeRequest(MergeRequest $mr)
     {
         $mr->load(['project', 'sizeResult', 'changes', 'reviews' => fn ($q) => $q->with('provider')->latest('id'), 'discussions' => fn ($q) => $q->whereNull('deleted_at')->orderBy('id')]);
 
-        return view('dashboard.merge-request', compact('mr'));
+        return Inertia::render('MergeRequest', [
+            'mr' => [
+                ...$mr->only(['id', 'external_iid', 'title', 'author_username', 'state', 'source_branch', 'target_branch', 'description', 'web_url', 'discussion_error']),
+                'project' => $mr->project->full_name,
+                'size' => $mr->sizeResult?->label,
+                'updated' => ServerTime::format($mr->external_updated_at),
+            ],
+            'reviews' => $mr->reviews->map(fn (Review $review) => $this->reviewLink($review) + [
+                'provider' => $review->provider->name,
+                'created' => ServerTime::format($review->created_at),
+            ]),
+            'changes' => $mr->changes->map->only(['id', 'change_type', 'file_path', 'old_path', 'diff']),
+            'discussion' => $mr->discussions->map(fn ($row) => [
+                ...collect($row->details)->only(['author_username', 'state', 'file_path', 'line', 'is_resolvable', 'is_resolved', 'web_url', 'body'])->all(),
+                'id' => $row->id,
+                'linkedFinding' => $row->local_review_comment_id !== null,
+            ]),
+            'actions' => [
+                'back' => route('mrs', absolute: false),
+                'review' => route('mrs.review', $mr, absolute: false),
+                'publish' => route('mrs.comments', $mr, absolute: false),
+                'state' => route('mrs.state', $mr, absolute: false),
+            ],
+        ]);
     }
 
     public function requestReview(MergeRequest $mr, Reviews $reviews)
@@ -169,14 +205,46 @@ class OperationsController
 
     public function reviews()
     {
-        return view('dashboard.reviews', ['items' => Review::with('mergeRequest', 'provider')->latest('id')->paginate(30)]);
+        return Inertia::render('Reviews', ['items' => Review::with('mergeRequest', 'provider')->latest('id')->paginate(30)->through(fn (Review $review) => $this->reviewLink($review) + [
+            'title' => $review->mergeRequest->title,
+            'provider' => $review->provider->name,
+            'cost' => $review->cost_usd,
+            'created' => ServerTime::format($review->created_at),
+        ])]);
     }
 
     public function review(Review $review)
     {
         $review->load('comments', 'provider', 'mergeRequest');
 
-        return view('dashboard.review', compact('review'));
+        return Inertia::render('Review', [
+            'review' => [
+                ...$review->only(['id', 'status', 'input_tokens', 'output_tokens', 'cost_usd', 'duration_ms', 'head_sha', 'base_sha']),
+                'provider' => $review->provider->name,
+                'model' => $review->provider->model_name,
+                'created' => ServerTime::format($review->created_at),
+                'completed' => ServerTime::format($review->completed_at),
+                'message' => $review->summary ?: $review->error_message,
+            ],
+            'mergeRequest' => ['title' => $review->mergeRequest->title, 'url' => route('mrs.show', $review->mergeRequest, absolute: false)],
+            'findings' => $review->comments->map(fn (ReviewComment $comment) => [
+                ...$comment->only(['id', 'file_path', 'line_number', 'comment_type', 'severity', 'publication_status', 'publication_error', 'content']),
+                'anchor' => $comment->anchor ? [
+                    'path' => $comment->anchor['new_path'],
+                    'line' => $comment->anchor[$comment->anchor['side'].'_line'] ?? null,
+                    'fallback' => $comment->anchor['fallback'] ?? false,
+                ] : null,
+                'resolved' => $comment->resolved_at !== null,
+                'resolutionUrl' => route('reviews.findings.resolution', [$review, $comment], absolute: false),
+            ]),
+            'logUrl' => route('reviews.log', $review, absolute: false),
+            'publishUrl' => route('reviews.comments', $review, absolute: false),
+        ]);
+    }
+
+    private function reviewLink(Review $review): array
+    {
+        return [...$review->only(['id', 'status']), 'url' => route('reviews.show', $review, absolute: false)];
     }
 
     public function resolveFinding(Request $request, Review $review, ReviewComment $comment)

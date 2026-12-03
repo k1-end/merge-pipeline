@@ -1,8 +1,10 @@
-import { Link } from '@inertiajs/react';
+import { Form, Link, usePage } from '@inertiajs/react';
 import { useState } from 'react';
+import { Notices } from './AdminUi';
 
-export default function AdminLayout({ navigation, logoutUrl, csrf, children }) {
+export default function AdminLayout({ children }) {
     const [menuOpen, setMenuOpen] = useState(false);
+    const { navigation, logoutUrl, routeName } = usePage().props;
     const overviewUrl = navigation.Operations.dashboard.url;
 
     return (
@@ -17,10 +19,9 @@ export default function AdminLayout({ navigation, logoutUrl, csrf, children }) {
                     </button>
                     <Link className="app-brand" href={overviewUrl}>Merge Pipeline</Link>
                 </div>
-                <form action={logoutUrl} method="post">
-                    <input type="hidden" name="_token" value={csrf} />
+                <Form action={logoutUrl} method="post" disableWhileProcessing>
                     <button className="btn btn-outline-secondary btn-sm" type="submit">Sign out</button>
-                </form>
+                </Form>
             </header>
             <div className="app-main">
                 <nav id="app-sidebar" className={`app-sidebar sidebar-shadow${menuOpen ? ' is-open' : ''}`} aria-label="Dashboard">
@@ -28,18 +29,24 @@ export default function AdminLayout({ navigation, logoutUrl, csrf, children }) {
                         <div className="app-sidebar__inner" key={section}>
                             <h2 className="app-sidebar__heading">{section}</h2>
                             <ul className="list-unstyled mb-0">
-                                {Object.entries(links).map(([name, { label, url }]) => (
-                                    <li key={name}>
-                                        {name === 'dashboard'
-                                            ? <Link className="app-nav-link" href={url} aria-current="page" onClick={() => setMenuOpen(false)}>{label}</Link>
-                                            : <a className="app-nav-link" href={url}>{label}</a>}
-                                    </li>
-                                ))}
+                                {Object.entries(links).map(([name, { label, url }]) => {
+                                    const current = name === routeName;
+                                    const active = current || routeName?.startsWith(`${name}.`);
+                                    return (
+                                        <li key={name}>
+                                            <Link className={`app-nav-link${active ? ' is-active' : ''}`} href={url}
+                                                aria-current={current ? 'page' : undefined} onClick={() => setMenuOpen(false)}>{label}</Link>
+                                        </li>
+                                    );
+                                })}
                             </ul>
                         </div>
                     ))}
                 </nav>
-                <main className="app-main__inner" id="main-content">{children}</main>
+                <main className="app-main__inner" id="main-content" tabIndex={-1}>
+                    <Notices />
+                    {children}
+                </main>
             </div>
         </div>
     );

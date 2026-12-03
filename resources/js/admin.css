@@ -100,12 +100,12 @@
     text-decoration: none;
 }
 
-.app-nav-link:hover, .app-nav-link[aria-current='page'] {
+.app-nav-link:hover, .app-nav-link.is-active {
     color: #323998;
     background: #e9eaff;
 }
 
-.app-nav-link[aria-current='page'] {
+.app-nav-link.is-active {
     font-weight: 700;
 }
 
@@ -189,6 +189,96 @@
     align-items: center;
     gap: 0.5rem;
     margin-top: 0.25rem;
+}
+
+.admin-login {
+    width: min(100% - 2rem, 28rem);
+    margin: clamp(2rem, 10vh, 6rem) auto;
+}
+
+.admin-login .card {
+    --bs-card-bg: #fff;
+    box-shadow: var(--app-shadow);
+}
+
+.admin-narrow {
+    max-width: 44rem;
+}
+
+.admin-fields {
+    display: grid;
+    gap: 1rem;
+}
+
+.admin-field {
+    display: block;
+    min-width: 0;
+}
+
+.admin-field-grid, .admin-filters {
+    display: grid;
+    gap: 0.75rem;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+}
+
+.admin-filters {
+    align-items: end;
+}
+
+.admin-fields :is(.form-control, .form-select), .admin-filters :is(.form-control, .form-select) {
+    background-color: #fff;
+}
+
+.admin-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.875rem;
+}
+
+.admin-table {
+    --bs-table-bg: #fff;
+}
+
+.admin-table :is(th, td) {
+    padding: 0.65rem 0.9rem;
+    overflow-wrap: anywhere;
+}
+
+.admin-table th {
+    background: #fafbfc;
+}
+
+.admin-secondary {
+    display: block;
+    color: var(--bs-secondary-color);
+}
+
+.admin-back {
+    display: inline-block;
+    margin-bottom: 0.65rem;
+}
+
+.admin-multiline {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.admin-record + .admin-record, .admin-diff + .admin-diff {
+    border-top: 1px solid var(--bs-border-color);
+    margin-top: 0.75rem;
+    padding-top: 0.75rem;
+}
+
+.admin-diff summary, .app-page-title h1 {
+    overflow-wrap: anywhere;
+}
+
+.admin-diff pre {
+    padding: 0.75rem;
+    margin: 0.65rem 0 0;
+    border-radius: 0.25rem;
+    background: var(--bs-tertiary-bg);
 }
 
 @media (max-width: 991.98px) {

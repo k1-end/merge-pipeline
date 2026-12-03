@@ -9,10 +9,39 @@ use App\Models\WebhookEvent;
 use App\Services\DiffLocation;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Queue;
+use Inertia\Testing\AssertableInertia as Assert;
 
 class PipelineTest extends TestCase
 {
     use RefreshDatabase;
+
+    public function test_inertia_login_preserves_an_intended_raw_url(): void
+    {
+        $staff = User::create(['name' => 'Staff', 'email' => 'staff@example.test', 'password' => 'not-a-real-password']);
+        $staff->forceFill(['is_staff' => true])->save();
+        $log = route('reviews.log', 1);
+
+        $this->get($log)->assertRedirect('/admin/login');
+        $this->post('/admin/login', ['email' => $staff->email, 'password' => 'not-a-real-password'], ['X-Inertia' => 'true'])
+            ->assertStatus(409)->assertHeader('X-Inertia-Location', $log);
+    }
+
+    public function test_admin_pages_use_inertia(): void
+    {
+        $this->get('/admin/login')->assertInertia(fn (Assert $page) => $page->component('Login', false));
+        $staff = User::create(['name' => 'Staff', 'email' => 'staff@example.test', 'password' => 'not-a-real-password']);
+        $staff->forceFill(['is_staff' => true])->save();
+        $this->actingAs($staff);
+
+        foreach ([
+            'merge-requests' => 'MergeRequests', 'reviews' => 'Reviews', 'sync-logs' => 'SyncLogs',
+            'projects' => 'Projects', 'projects/add' => 'ProjectForm', 'sources' => 'ConfigurationList',
+            'sources/add' => 'SourceForm', 'providers' => 'ConfigurationList', 'providers/add' => 'ProviderForm',
+            'size-labels' => 'SizeLabels',
+        ] as $path => $component) {
+            $this->get('/dashboard/'.$path)->assertInertia(fn (Assert $page) => $page->component($component, false));
+        }
+    }
 
     public function test_dashboard_requires_staff_and_health_is_public(): void
     {
@@ -21,7 +50,6 @@ class PipelineTest extends TestCase
         $user = User::create(['name' => 'User', 'email' => 'user@example.test', 'password' => 'not-a-real-password']);
         $this->actingAs($user)->get('/dashboard/')->assertForbidden();
         $user->forceFill(['is_staff' => true])->save();
-        $this->withoutVite();
         $this->get('/dashboard/')->assertOk()->assertSee('Merge Pipeline');
         $manifest = public_path('build/manifest.json');
         $this->get('/dashboard', [

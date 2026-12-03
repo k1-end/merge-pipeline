@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Services\AiReviewRunner;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\File;
+use Inertia\Testing\AssertableInertia as Assert;
 
 class OpenCodeProviderTest extends TestCase
 {
@@ -23,7 +24,9 @@ class OpenCodeProviderTest extends TestCase
         $this->assertSame(['x-openai-actor-authorization' => 'fixture-header'], $provider->opencode_headers);
         $this->assertStringNotContainsString('fixture-header', $provider->getRawOriginal('opencode_headers'));
         $this->assertArrayNotHasKey('opencode_headers', $provider->toArray());
-        $this->get(route('providers.edit', $provider))->assertOk()->assertSee('Test connection')
+        $this->get(route('providers.edit', $provider))->assertOk()->assertInertia(fn (Assert $page) => $page
+            ->where('connection.testUrl', route('providers.test', $provider, absolute: false))
+            ->missing('values.api_key')->missing('values.opencode_headers'))
             ->assertDontSee('fixture-key')->assertDontSee('fixture-header');
 
         $this->post(route('providers.edit', $provider), $this->form(['api_key' => '', 'opencode_headers' => '', 'opencode_reasoning_effort' => 'medium']))
@@ -97,7 +100,7 @@ class OpenCodeProviderTest extends TestCase
             app(AiReviewRunner::class)->testOpenCodeConnection($provider);
             $this->post($url)->assertRedirect(route('providers.edit', $provider));
             $this->assertDatabaseHas('pipeline_tasks', ['operation' => 'opencode-test', 'subject_id' => $provider->id, 'status' => 'completed']);
-            $this->get(route('providers.edit', $provider))->assertSee('Completed');
+            $this->get(route('providers.edit', $provider))->assertInertia(fn (Assert $page) => $page->where('connection.lastTest.status', 'Completed'));
         } finally {
             File::delete($binary);
         }

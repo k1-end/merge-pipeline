@@ -1,6 +1,6 @@
-import { Head } from '@inertiajs/react';
+import { Link, usePage } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
-import AdminLayout from '../components/AdminLayout';
+import { PageHeading, PostButton } from '../components/AdminUi';
 import LiveQueue from '../components/LiveQueue';
 
 const metricLabels = {
@@ -34,7 +34,7 @@ function Activity({ title, items, empty }) {
             <ul className="list-group list-group-flush">
                 {items.map((item) => (
                     <li className="list-group-item" key={item.id}>
-                        <a className="activity-link" href={item.url}>{item.title}</a>
+                        <Link className="activity-link" href={item.url}>{item.title}</Link>
                         <div className="activity-detail small text-body-secondary">
                             <span className="badge text-bg-light">{item.status}</span>
                             {item.provider && <span>{item.provider}</span>}
@@ -48,30 +48,13 @@ function Activity({ title, items, empty }) {
     );
 }
 
-export default function Dashboard({ metrics, recent, reviews, tasks, actions, navigation, clock, flash, errors }) {
-    const csrf = document.querySelector('meta[name="csrf-token"]').content;
-    const validationErrors = Object.entries(errors);
+export default function Dashboard({ metrics, recent, reviews, tasks, actions, clock }) {
+    const { csrfToken } = usePage().props;
 
     return (
-        <AdminLayout navigation={navigation} logoutUrl={actions.logout} csrf={csrf}>
-            <Head title="Operations dashboard" />
-            <div className="app-page-title">
-                <div>
-                    <h1>Operations dashboard</h1>
-                    <ServerClock {...clock} />
-                </div>
-                <form method="post" action={actions.sync}>
-                    <input type="hidden" name="_token" value={csrf} />
-                    <button className="btn btn-primary" type="submit">Sync merge requests</button>
-                </form>
-            </div>
-            {flash.status && <p className="alert alert-success" role="status">{flash.status}</p>}
-            {flash.error && <p className="alert alert-danger" role="alert">{flash.error}</p>}
-            {validationErrors.length > 0 && (
-                <ul className="alert alert-danger list-unstyled" role="alert">
-                    {validationErrors.map(([field, message]) => <li key={field}>{message}</li>)}
-                </ul>
-            )}
+        <>
+            <PageHeading title="Operations dashboard" subtitle={<ServerClock {...clock} />}
+                action={<PostButton action={actions.sync} primary>Sync merge requests</PostButton>} />
             <dl className="row g-3 mb-3">
                 {Object.entries(metricLabels).map(([key, label]) => (
                     <div className="col-6 col-xl-3" key={key}>
@@ -82,11 +65,11 @@ export default function Dashboard({ metrics, recent, reviews, tasks, actions, na
                     </div>
                 ))}
             </dl>
-            <LiveQueue initialJobs={tasks} queueUrl={actions.queue} cancelUrl={actions.cancel} csrf={csrf} />
+            <LiveQueue initialJobs={tasks} queueUrl={actions.queue} cancelUrl={actions.cancel} csrf={csrfToken} />
             <div className="row g-3 mt-0">
                 <div className="col-xl-6"><Activity title="Recently opened merge requests" items={recent} empty="No merge requests yet." /></div>
                 <div className="col-xl-6"><Activity title="Recent reviews" items={reviews} empty="No reviews yet." /></div>
             </div>
-        </AdminLayout>
+        </>
     );
 }

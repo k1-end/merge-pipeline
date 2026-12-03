@@ -4,9 +4,9 @@ use App\Http\Controllers\OperationsController;
 use App\Http\Controllers\SessionController;
 use App\Http\Controllers\SettingsController;
 use App\Http\Controllers\WebhookController;
+use App\Http\Middleware\HandleInertiaRequests;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
-use Inertia\Middleware as InertiaMiddleware;
 
 Route::redirect('/', '/dashboard', 302);
 Route::get('health', function () {
@@ -20,16 +20,18 @@ Route::get('health', function () {
 })->withoutMiddleware('web');
 Route::post('webhooks/{type}/{source}', [WebhookController::class, 'receive'])->whereIn('type', ['github', 'gitlab'])->whereNumber('source')->withoutMiddleware('web');
 
-Route::view('admin/login', 'login')->name('login');
-Route::post('admin/login', [SessionController::class, 'store'])->middleware('throttle:30,1');
-Route::post('admin/logout', [SessionController::class, 'destroy'])->middleware('auth')->name('logout');
+Route::middleware(HandleInertiaRequests::class)->group(function () {
+    Route::get('admin/login', [SessionController::class, 'create'])->name('login');
+    Route::post('admin/login', [SessionController::class, 'store'])->middleware('throttle:30,1');
+    Route::post('admin/logout', [SessionController::class, 'destroy'])->middleware('auth')->name('logout');
+});
 Route::redirect('admin', '/dashboard')->middleware(['auth', 'staff']);
 
-Route::prefix('dashboard')->middleware(['auth', 'staff'])->group(function () {
+Route::prefix('dashboard')->middleware([HandleInertiaRequests::class, 'auth', 'staff'])->group(function () {
     Route::controller(OperationsController::class)->group(function () {
-        Route::get('/', 'dashboard')->middleware(InertiaMiddleware::class)->name('dashboard');
-        Route::get('queue-status', 'queueStatus')->name('queue');
-        Route::post('queue-status/jobs/{task}/cancel', 'cancel')->whereUuid('task')->name('queue.cancel');
+        Route::get('/', 'dashboard')->name('dashboard');
+        Route::get('queue-status', 'queueStatus')->withoutMiddleware(HandleInertiaRequests::class)->name('queue');
+        Route::post('queue-status/jobs/{task}/cancel', 'cancel')->withoutMiddleware(HandleInertiaRequests::class)->whereUuid('task')->name('queue.cancel');
         Route::post('sync', 'sync')->name('sync');
         Route::get('sync-logs', 'syncLogs')->name('sync.logs');
         Route::get('merge-requests', 'mergeRequests')->name('mrs');
@@ -40,7 +42,7 @@ Route::prefix('dashboard')->middleware(['auth', 'staff'])->group(function () {
         Route::post('merge-requests/{mr}/state', 'state')->whereNumber('mr')->name('mrs.state');
         Route::get('reviews', 'reviews')->name('reviews');
         Route::get('reviews/{review}', 'review')->whereNumber('review')->name('reviews.show');
-        Route::get('reviews/{review}/execution-log', 'executionLog')->whereNumber('review')->name('reviews.log');
+        Route::get('reviews/{review}/execution-log', 'executionLog')->withoutMiddleware(HandleInertiaRequests::class)->whereNumber('review')->name('reviews.log');
         Route::post('reviews/{review}/comments', 'publishReview')->whereNumber('review')->name('reviews.comments');
         Route::post('reviews/{review}/findings/{comment}/resolution', 'resolveFinding')->whereNumber(['review', 'comment'])->name('reviews.findings.resolution');
     });

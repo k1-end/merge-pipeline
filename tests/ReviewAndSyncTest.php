@@ -24,6 +24,7 @@ use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Inertia\Testing\AssertableInertia as Assert;
 
 class ReviewAndSyncTest extends TestCase
 {
@@ -185,8 +186,10 @@ class ReviewAndSyncTest extends TestCase
         $staff->forceFill(['is_staff' => true])->save();
         $response = $this->actingAs($staff)->get('/dashboard/reviews/'.$review->id.'/execution-log/')->assertOk();
         $this->assertStringContainsString('Starting review', $response->streamedContent());
-        $this->get('/dashboard/reviews/'.$review->id.'/')->assertOk()->assertSee('Handle the edge case');
-        $this->get('/dashboard/merge-requests/'.$mr->id.'/')->assertOk();
+        $this->get('/dashboard/reviews/'.$review->id.'/')->assertInertia(fn (Assert $page) => $page
+            ->component('Review', false)->where('findings.0.content', 'Handle the edge case'));
+        $this->get('/dashboard/merge-requests/'.$mr->id.'/')->assertInertia(fn (Assert $page) => $page
+            ->component('MergeRequest', false)->where('mr.id', $mr->id));
     }
 
     public function test_stale_snapshot_blocks_publication_but_existing_marker_is_recovered(): void
@@ -286,12 +289,13 @@ class ReviewAndSyncTest extends TestCase
         $project = $git->projects()->firstOrFail();
         $this->assertSame('94', $project->external_id);
         $this->assertDatabaseHas('pipeline_tasks', ['operation' => 'sync', 'subject_id' => $project->id]);
-        $this->get('/dashboard/projects')->assertOk()->assertSee('team/example');
+        $this->get('/dashboard/projects')->assertInertia(fn (Assert $page) => $page->where('items.data.0.full_name', 'team/example'));
         $this->post('/dashboard/projects/'.$project->id.'/sync')->assertSessionHas('status');
         $this->post('/dashboard/sync')->assertSessionHas('status');
         $this->assertDatabaseCount('pipeline_tasks', 2);
         $this->get('/dashboard/projects/add')->assertOk();
-        $this->get('/dashboard/projects/'.$project->id.'/edit')->assertOk()->assertSee('Automatically review new revisions');
+        $this->get('/dashboard/projects/'.$project->id.'/edit')->assertInertia(fn (Assert $page) => $page
+            ->component('ProjectForm', false)->where('editing', true)->has('values.auto_review_enabled'));
         $this->post('/dashboard/projects/'.$project->id.'/edit', ['clone_url' => $project->clone_url, 'is_active' => 1, 'auto_review_enabled' => 1, 'review_on_draft' => 1, 'auto_post_comments_enabled' => 0])->assertRedirect('/dashboard/projects');
         $this->assertTrue($project->refresh()->review_on_draft);
         $form = ['name' => 'Anthropic', 'provider_type' => 'anthropic', 'model_name' => 'test-model', 'api_key' => 'provider-secret', 'temperature' => 0.1, 'max_tokens_per_request' => 1000,
