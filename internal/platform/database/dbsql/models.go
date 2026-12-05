@@ -8,8 +8,30 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type AppUser struct {
+	ID           int64
+	Email        string
+	Name         string
+	PasswordHash string
+	IsStaff      bool
+	CreatedAt    pgtype.Timestamptz
+}
+
 type Installation struct {
 	Singleton             bool
 	Namespace             pgtype.UUID
 	UpstreamWritesEnabled bool
+}
+
+type StaffLoginAttempt struct {
+	Bucket    []byte
+	Attempts  int32
+	ExpiresAt pgtype.Timestamptz
+}
+
+type StaffSession struct {
+	TokenHash []byte
+	UserID    int64
+	CreatedAt pgtype.Timestamptz
+	ExpiresAt pgtype.Timestamptz
 }

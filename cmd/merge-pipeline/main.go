@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -17,32 +18,34 @@ import (
 	"github.com/k1-end/merge-pipeline/internal/platform/database"
 	"github.com/k1-end/merge-pipeline/internal/platform/jobs"
 	"github.com/k1-end/merge-pipeline/internal/platform/web"
+	"github.com/k1-end/merge-pipeline/internal/queueui"
+	"github.com/k1-end/merge-pipeline/internal/staff"
 )
 
-const usage = "Usage: merge-pipeline <web|worker|migrate|queue-probe>"
+const usage = "Usage: merge-pipeline <web|worker|migrate|queue-probe|staff create>"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	if err := run(ctx, os.Args[1:], os.Stdout, logger); err != nil {
+	if err := run(ctx, os.Args[1:], os.Stdin, os.Stdout, logger); err != nil {
 		stop()
 		logger.Error("merge-pipeline failed", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, args []string, out io.Writer, logger *slog.Logger) error {
+func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger *slog.Logger) error {
 	if len(args) == 1 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h") {
 		_, err := fmt.Fprintln(out, usage)
 		return err
 	}
-	if len(args) != 1 {
+	if len(args) == 0 || (len(args) != 1 && args[0] != "staff") {
 		return errors.New(usage)
 	}
 	command := args[0]
 	switch command {
-	case "web", "worker", "migrate", "queue-probe":
+	case "web", "worker", "migrate", "queue-probe", "staff":
 	default:
 		return errors.New(usage)
 	}
@@ -65,8 +68,29 @@ func run(ctx context.Context, args []string, out io.Writer, logger *slog.Logger)
 		if addr == "" {
 			addr = "127.0.0.1:8080"
 		}
+		secureCookies := true
+		if value := os.Getenv("MERGE_PIPELINE_SECURE_COOKIES"); value != "" {
+			secureCookies, err = strconv.ParseBool(value)
+			if err != nil {
+				return errors.New("MERGE_PIPELINE_SECURE_COOKIES must be true or false")
+			}
+		}
+		client, err := jobs.NewClient(pool, nil, logger)
+		if err != nil {
+			return err
+		}
+		uiCtx, stopUI := context.WithCancel(ctx)
+		defer stopUI()
+		ui, err := queueui.Start(uiCtx, client, logger)
+		if err != nil {
+			return fmt.Errorf("configure River UI: %w", err)
+		}
+		router := web.NewRouter(database.Readiness(pool))
+		auth := staff.New(pool, secureCookies, logger)
+		queueui.Mount(router, auth, ui)
+		auth.Register(router)
 		logger.Info("starting HTTP server", "address", addr)
-		return web.Run(ctx, addr, web.NewRouter(database.Readiness(pool)))
+		return web.Run(ctx, addr, router)
 	case "worker":
 		client, err := jobs.NewClient(pool, jobs.NewWorkers(), logger)
 		if err != nil {
@@ -99,6 +123,8 @@ func run(ctx context.Context, args []string, out io.Writer, logger *slog.Logger)
 		return json.NewEncoder(out).Encode(struct {
 			JobIDs []int64 `json:"job_ids"`
 		}{JobIDs: ids})
+	case "staff":
+		return runStaff(ctx, staff.New(pool, true, logger), args[1:], in, out)
 	default:
 		return errors.New(usage)
 	}

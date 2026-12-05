@@ -1,0 +1,213 @@
+{
+  "health": {
+    "request": {"method": "GET", "path": "/health/ready"},
+    "response": {"status": 200, "json": {"status": "ok"}},
+    "unavailable": {"status": 503, "json": {"code": "not_ready", "message": "Database is not ready."}}
+  },
+  "login_csrf": {
+    "request": {"method": "GET", "path": "/api/v1/auth/csrf"},
+    "response": {"status": 200, "cookie": "__Host-mp_login_csrf", "json": {"csrf_token": "<login-csrf-token>"}}
+  },
+  "login": {
+    "request": {"method": "POST", "path": "/api/v1/session", "json": {"email": "Staff@example.com", "password": "fixture-password-long-enough"}},
+    "response": {"status": 200, "cookie": "__Host-mp_session", "json": {"user": {"id": "1", "email": "staff@example.com", "name": "Test Staff"}, "csrf_token": "<session-csrf-token>"}}
+  },
+  "session": {
+    "request": {"method": "GET", "path": "/api/v1/session"},
+    "response": {"status": 200, "json": {"user": {"id": "1", "email": "staff@example.com", "name": "Test Staff"}, "csrf_token": "<session-csrf-token>"}}
+  },
+  "logout": {
+    "request": {"method": "DELETE", "path": "/api/v1/session"},
+    "response": {"status": 204}
+  },
+  "errors": {
+    "anonymous": {"status": 401, "json": {"code": "unauthorized", "message": "Sign in to continue."}},
+    "bad_login": {"status": 401, "json": {"code": "invalid_credentials", "message": "The credentials could not be verified."}},
+    "not_staff": {"status": 403, "json": {"code": "forbidden", "message": "Staff access is required."}},
+    "csrf": {"status": 403, "json": {"code": "invalid_csrf", "message": "Missing or invalid CSRF token."}},
+    "queue_write": {"status": 405, "json": {"code": "read_only", "message": "The queue dashboard is read-only. Use application job controls."}},
+    "bad_input": {"status": 422, "json": {"code": "validation_failed", "message": "Check the highlighted fields.", "fields": {"email": "Enter a valid email address."}}},
+    "throttled": {"status": 429, "headers": {"Retry-After": "60"}, "json": {"code": "sign_in_throttled", "message": "Too many sign-in attempts. Try again in a minute."}},
+    "write_fence": {"status": 409, "json": {"code": "upstream_writes_fenced", "message": "Upstream writes are disabled."}}
+  },
+  "queue_ui": {
+    "browser": {"method": "GET", "path": "/admin/queues/", "status": 200},
+    "read": {"method": "GET", "path": "/admin/queues/api/jobs", "status": 200},
+    "write": {"method": "POST", "path": "/admin/queues/api/jobs/cancel", "json": {"job_ids": ["122"]}, "status": 405}
+  },
+  "github_webhook": {
+    "request": {"method": "POST", "path": "/webhooks/github/2/", "headers": {"X-GitHub-Event": "pull_request", "X-GitHub-Delivery": "example-gh-delivery", "X-Hub-Signature-256": "<signature-of-raw-body>"}, "json": {"action": "opened", "number": 9, "repository": {"id": 823}, "pull_request": {"number": 9, "head": {"sha": "1111111111111111111111111111111111111111"}}}},
+    "response": {"status": 202, "json": {"job_id": "103"}}
+  },
+  "gitlab_webhook": {
+    "request": {"method": "POST", "path": "/webhooks/gitlab/3/", "headers": {"X-Gitlab-Event": "Merge Request Hook", "X-Gitlab-Event-UUID": "example-gl-delivery", "X-Gitlab-Token": "<webhook-token>"}, "json": {"object_kind": "merge_request", "project": {"id": 761}, "object_attributes": {"iid": 27, "action": "open", "state": "opened"}}},
+    "response": {"status": 202, "json": {"job_id": "104"}}
+  },
+  "dashboard": {
+    "request": {"method": "GET", "path": "/api/v1/dashboard"},
+    "response": {"status": 200, "json": {"metrics": {"active": 1, "open": 1, "pending": 0, "unresolved": 0}, "recent": [{"id": "20", "title": "Validate configuration", "project": "team/service", "state": "opened", "opened_at": "2026-05-01T09:30:00Z"}], "reviews": [], "jobs": []}}
+  },
+  "jobs": {
+    "request": {"method": "GET", "path": "/api/v1/jobs"},
+    "response": {"status": 200, "json": {"items": [{"id": "122", "kind": "review", "queue": "default", "state": "running", "review_id": "31", "cancellable": true}], "page": {"number": 1, "size": 30, "total": 1}}}
+  },
+  "job": {
+    "request": {"method": "GET", "path": "/api/v1/jobs/122"},
+    "response": {"status": 200, "json": {"id": "122", "kind": "review", "queue": "default", "state": "running", "attempt": 1, "max_attempts": 3, "review_id": "31", "cancellable": true}}
+  },
+  "cancel_job": {
+    "request": {"method": "POST", "path": "/api/v1/jobs/122/cancel"},
+    "response": {"status": 200, "json": {"id": "122", "state": "cancelled", "review_id": "31", "cancellable": false}}
+  },
+  "rerun_review": {
+    "request": {"method": "POST", "path": "/api/v1/reviews/31/rerun"},
+    "response": {"status": 202, "json": {"job_id": "123", "review_id": "32"}}
+  },
+  "sync_all": {
+    "request": {"method": "POST", "path": "/api/v1/sync"},
+    "response": {"status": 202, "json": {"job_id": "100"}}
+  },
+  "sync_logs": {
+    "request": {"method": "GET", "path": "/api/v1/sync-logs"},
+    "response": {"status": 200, "json": {"items": [{"id": "21", "project_id": "4", "operation": "poll", "status": "completed", "new": 1, "updated": 0, "errors": [], "started_at": "2026-05-01T09:30:00Z"}], "page": {"number": 1, "size": 30, "total": 1}}}
+  },
+  "merge_requests": {
+    "request": {"method": "GET", "path": "/api/v1/merge-requests?project=4&status=opened&review_status=none"},
+    "response": {"status": 200, "json": {"items": [{"id": "20", "external_iid": "9", "title": "Validate configuration", "author_username": "dev", "state": "opened", "project_id": "4", "project": "team/service", "size": null, "latest_review": null, "updated_at": "2026-05-01T09:30:00Z"}], "page": {"number": 1, "size": 30, "total": 1}}}
+  },
+  "merge_request": {
+    "request": {"method": "GET", "path": "/api/v1/merge-requests/20"},
+    "response": {"status": 200, "json": {"id": "20", "external_iid": "9", "title": "Validate configuration", "author_username": "dev", "project_id": "4", "project": "team/service", "state": "opened", "size": null, "source_branch": "config-check", "target_branch": "main", "description": "Adds a validation check.", "web_url": "https://github.com/team/service/pull/9", "updated_at": "2026-05-01T09:30:00Z", "discussion_error": null, "reviews": [], "changes": [{"id": "41", "change_type": "modified", "file_path": "settings.go", "old_path": "settings.go", "diff": "@@ -1 +1 @@\n-old\n+new\n"}], "discussions": [{"id": "42", "author_username": "reviewer", "state": "commented", "file_path": "settings.go", "line": 1, "is_resolvable": false, "is_resolved": false, "linked_finding_id": null, "web_url": "https://github.com/team/service/pull/9#discussion_r42", "body": "Please check this value."}]}}
+  },
+  "review_filtered": {
+    "request": {"method": "POST", "path": "/api/v1/merge-requests/review-filtered", "json": {"project": "4", "status": "opened", "review_status": "none"}},
+    "response": {"status": 202, "json": {"job_id": "121"}}
+  },
+  "review_request": {
+    "request": {"method": "POST", "path": "/api/v1/merge-requests/20/review"},
+    "response": {"status": 202, "json": {"job_id": "122", "review_id": "31"}}
+  },
+  "publish_latest": {
+    "request": {"method": "POST", "path": "/api/v1/merge-requests/20/comments"},
+    "response": {"status": 202, "json": {"job_id": "130", "review_id": "31"}}
+  },
+  "publish_review": {
+    "request": {"method": "POST", "path": "/api/v1/reviews/31/comments"},
+    "response": {"status": 202, "json": {"job_id": "130", "review_id": "31"}}
+  },
+  "remote_state": {
+    "request": {"method": "POST", "path": "/api/v1/merge-requests/20/state", "json": {"action": "close"}},
+    "response": {"status": 202, "json": {"job_id": "131"}}
+  },
+  "reviews": {
+    "request": {"method": "GET", "path": "/api/v1/reviews"},
+    "response": {"status": 200, "json": {"items": [{"id": "31", "merge_request_id": "20", "title": "Validate configuration", "provider": "Review provider", "status": "completed", "cost_usd": 0.012, "created_at": "2026-05-01T09:31:00Z"}], "page": {"number": 1, "size": 30, "total": 1}}}
+  },
+  "review": {
+    "request": {"method": "GET", "path": "/api/v1/reviews/31"},
+    "response": {"status": 200, "json": {"id": "31", "job_id": "122", "merge_request_id": "20", "title": "Validate configuration", "status": "completed", "head_sha": "1111111111111111111111111111111111111111", "base_sha": "2222222222222222222222222222222222222222", "provider": "Review provider", "model": "review-model", "input_tokens": 400, "output_tokens": 120, "cost_usd": 0.012, "duration_ms": 1600, "summary": "One finding.", "error_message": null, "created_at": "2026-05-01T09:31:00Z", "completed_at": "2026-05-01T09:31:02Z", "findings": [{"id": "44", "file_path": "settings.go", "line_number": 1, "comment_type": "bug", "severity": "medium", "content": "Validate the value before use.", "publication_status": "blocked", "publication_error": "The revision has changed.", "anchor": null, "resolved": false}]}}
+  },
+  "execution_log": {
+    "request": {"method": "GET", "path": "/api/v1/reviews/31/execution-log?after_sequence=12"},
+    "response": {"status": 200, "json": {"items": [{"sequence": 13, "stream": "stderr", "text": "Review processed\n"}], "next_sequence": 13, "has_more": false, "status": "completed"}}
+  },
+  "resolve_finding": {
+    "request": {"method": "PATCH", "path": "/api/v1/reviews/31/findings/44/resolution", "json": {"resolved": true}},
+    "response": {"status": 200, "json": {"id": "44", "resolved": true, "resolved_at": "2026-05-01T09:35:00Z"}}
+  },
+  "sources": {
+    "request": {"method": "GET", "path": "/api/v1/sources"},
+    "response": {"status": 200, "json": {"items": [{"id": "2", "name": "GitHub", "source_type": "github", "base_url": "https://api.github.com", "is_active": true, "sync_enabled": true}], "page": {"number": 1, "size": 30, "total": 1}}}
+  },
+  "source": {
+    "request": {"method": "GET", "path": "/api/v1/sources/2"},
+    "response": {"status": 200, "json": {"id": "2", "name": "GitHub", "source_type": "github", "base_url": "https://api.github.com", "is_active": true, "sync_enabled": true, "has_access_token": true, "has_webhook_secret": true, "webhook_path": "/webhooks/github/2/"}}
+  },
+  "create_source": {
+    "request": {"method": "POST", "path": "/api/v1/sources", "json": {"name": "Team GitLab", "source_type": "gitlab", "base_url": "https://gitlab.example.com/api/v4", "access_token": "<new-token>", "webhook_secret": "<new-webhook-secret>", "is_active": true, "sync_enabled": true}},
+    "response": {"status": 201, "json": {"id": "3", "name": "Team GitLab", "source_type": "gitlab", "base_url": "https://gitlab.example.com/api/v4", "is_active": true, "sync_enabled": true, "has_access_token": true, "has_webhook_secret": true, "webhook_path": "/webhooks/gitlab/3/"}}
+  },
+  "edit_source": {
+    "request": {"method": "PATCH", "path": "/api/v1/sources/2", "json": {"sync_enabled": false}},
+    "response": {"status": 200, "json": {"id": "2", "name": "GitHub", "source_type": "github", "base_url": "https://api.github.com", "is_active": true, "sync_enabled": false, "has_access_token": true, "has_webhook_secret": true, "webhook_path": "/webhooks/github/2/"}}
+  },
+  "discover_source": {
+    "request": {"method": "POST", "path": "/api/v1/sources/2/discover"},
+    "response": {"status": 202, "json": {"job_id": "106"}}
+  },
+  "test_source": {
+    "request": {"method": "POST", "path": "/api/v1/sources/2/test"},
+    "response": {"status": 200, "json": {"ok": true}}
+  },
+  "providers": {
+    "request": {"method": "GET", "path": "/api/v1/providers?active=true"},
+    "response": {"status": 200, "json": {"items": [{"id": "7", "name": "Review provider", "provider_type": "openai", "model_name": "review-model", "is_active": true, "is_default": true}], "page": {"number": 1, "size": 30, "total": 1}}}
+  },
+  "provider_options": {
+    "request": {"method": "GET", "path": "/api/v1/providers/options"},
+    "response": {"status": 200, "json": {"provider_types": ["anthropic", "openai", "opencode", "ollama", "vllm", "custom"], "opencode_endpoints": ["https://api.openai.com/v1"], "opencode_transports": ["responses", "chat"], "reasoning_efforts": ["none", "minimal", "low", "medium", "high", "xhigh"]}}
+  },
+  "provider": {
+    "request": {"method": "GET", "path": "/api/v1/providers/7"},
+    "response": {"status": 200, "json": {"id": "7", "name": "Review provider", "provider_type": "openai", "model_name": "review-model", "api_base_url": "https://api.openai.com/v1", "max_tokens_per_request": 2000, "temperature": 0.2, "input_cost_per_million": 1.5, "output_cost_per_million": 5, "is_active": true, "is_default": true, "has_api_key": true, "system_prompt": null, "review_prompt_template": null, "opencode_transport": null, "opencode_reasoning_effort": null, "has_opencode_headers": false, "last_test": null}}
+  },
+  "create_provider": {
+    "request": {"method": "POST", "path": "/api/v1/providers", "json": {"name": "Review provider", "provider_type": "openai", "model_name": "review-model", "api_base_url": "https://api.openai.com/v1", "api_key": "<new-api-key>", "max_tokens_per_request": 2000, "temperature": 0.2, "input_cost_per_million": 1.5, "output_cost_per_million": 5, "is_active": true, "is_default": true}},
+    "response": {"status": 201, "shape": "provider.response.json"}
+  },
+  "edit_provider": {
+    "request": {"method": "PATCH", "path": "/api/v1/providers/7", "json": {"max_tokens_per_request": 3000}},
+    "response": {"status": 200, "shape": "provider.response.json"}
+  },
+  "test_provider": {
+    "request": {"method": "POST", "path": "/api/v1/providers/7/test"},
+    "response": {"status": 202, "json": {"job_id": "109"}}
+  },
+  "projects": {
+    "request": {"method": "GET", "path": "/api/v1/projects"},
+    "response": {"status": 200, "json": {"items": [{"id": "4", "name": "Service", "full_name": "team/service", "source_id": "2", "source": "GitHub", "ai_provider_id": "7", "provider": "Review provider", "is_active": true, "auto_review_enabled": false, "cache_status": "missing", "cache_error": null, "last_synced_at": null}], "page": {"number": 1, "size": 30, "total": 1}}}
+  },
+  "project": {
+    "request": {"method": "GET", "path": "/api/v1/projects/4"},
+    "response": {"status": 200, "json": {"id": "4", "source_id": "2", "source": "GitHub", "external_id": "823", "name": "Service", "full_name": "team/service", "web_url": "https://github.com/team/service", "clone_url": "https://github.com/team/service.git", "default_branch": "main", "ai_provider_id": "7", "provider": "Review provider", "is_active": true, "auto_review_enabled": false, "review_on_draft": false, "auto_post_comments_enabled": false, "cache_status": "missing", "cache_error": null, "last_synced_at": null}}
+  },
+  "create_project": {
+    "request": {"method": "POST", "path": "/api/v1/projects", "json": {"source_id": "2", "external_id": "823", "name": "Service", "full_name": "team/service", "web_url": "https://github.com/team/service", "clone_url": "https://github.com/team/service.git", "default_branch": "main", "ai_provider_id": "7", "is_active": true}},
+    "response": {"status": 201, "shape": "project.response.json"}
+  },
+  "edit_project": {
+    "request": {"method": "PATCH", "path": "/api/v1/projects/4", "json": {"auto_review_enabled": true, "review_on_draft": false, "auto_post_comments_enabled": false}},
+    "response": {"status": 200, "shape": "project.response.json"}
+  },
+  "clone_cache": {
+    "request": {"method": "POST", "path": "/api/v1/projects/4/clone-cache"},
+    "response": {"status": 202, "json": {"job_id": "110"}}
+  },
+  "sync_project": {
+    "request": {"method": "POST", "path": "/api/v1/projects/4/sync"},
+    "response": {"status": 202, "json": {"job_id": "101"}}
+  },
+  "size_labels": {
+    "request": {"method": "GET", "path": "/api/v1/size-labels"},
+    "response": {"status": 200, "json": {"policy": {"revision": "1", "enabled": true, "xs_max": 10, "s_max": 50, "m_max": 150, "l_max": 400}, "counts": {"applied": 0}}}
+  },
+  "edit_size_labels": {
+    "request": {"method": "PATCH", "path": "/api/v1/size-labels", "json": {"enabled": true, "xs_max": 15, "s_max": 60, "m_max": 175, "l_max": 450}},
+    "response": {"status": 200, "json": {"policy": {"revision": "2", "enabled": true, "xs_max": 15, "s_max": 60, "m_max": 175, "l_max": 450}, "counts": {"applied": 0}}}
+  },
+  "relabel": {
+    "request": {"method": "POST", "path": "/api/v1/size-labels/relabel"},
+    "response": {"status": 202, "json": {"job_id": "132"}}
+  },
+  "migrate": {"argv": ["migrate"], "exit": 0, "stdout": "App and River schemas are up to date.\n"},
+  "create_staff": {"argv": ["staff", "create", "--password-stdin", "staff@example.com", "Test Staff"], "exit": 0, "stdout": "Staff user created.\n"},
+  "sync_command": {"argv": ["sync", "--stale"], "exit": 0, "json": {"job_id": "100"}},
+  "reconcile": {"argv": ["reconcile", "4", "--dry-run"], "exit": 0, "json": {"dry_run": true, "projects": [{"id": "4", "would_refresh": ["20"], "updated": 0}]}},
+  "prune_webhooks": {"argv": ["prune-webhooks"], "exit": 0, "json": {"deleted": 0}},
+  "size_backfill": {"argv": ["size-backfill", "--force"], "exit": 0, "json": {"job_id": "132"}},
+  "scheduler": {"service": "worker", "periodic_kinds": ["poll", "stale_sweep", "size_backfill", "prune_webhooks"], "time_zone": "UTC"},
+  "queue_probe": {"argv": ["queue-probe"], "exit": 0, "json": {"job_ids": [1, 2]}},
+  "queue_controls": {"argv": ["queue", "pause", "size-labeling"], "exit": 0, "json": {"queue": "size-labeling", "paused": true}},
+  "replay": {"argv": ["replay", "--from", "2026-05-01T09:00:00Z", "--through", "2026-05-01T10:00:00Z"], "exit": 0, "json": {"updated": 1, "failed": 0}},
+  "write_fence": {"argv": ["write-fence", "status"], "exit": 0, "json": {"upstream_writes_enabled": false}}
+}

@@ -1,6 +1,6 @@
 # Go port development
 
-This is S1 of the [Go port plan](../plans/go-port.md). The Go stack only exposes health checks and runs queue probes. Keep using Laravel for the dashboard, webhooks, and reviews. Do not mount Laravel volumes, reuse its database credentials, or repoint its webhooks.
+This is S2 of the [Go port plan](../plans/go-port.md). The Go stack supports staff sessions, read-only queue inspection, health checks, and queue probes. Keep using Laravel for the dashboard, webhooks, and reviews. Do not mount Laravel volumes, reuse its database credentials, or repoint its webhooks.
 
 ## Start the isolated stack
 
@@ -25,10 +25,23 @@ docker compose --env-file .env.go -f compose.go.yaml exec db \
 
 For a host binary, set `MERGE_PIPELINE_DATABASE_URL` or pgx's `PGHOST` and related `PG*` variables, then run `go run ./cmd/merge-pipeline migrate`, `web`, or `worker`. The host binary defaults to `127.0.0.1:8080`; override with `MERGE_PIPELINE_HTTP_ADDR`. Readiness returns `503` when PostgreSQL cannot serve the app and River schema check. Liveness does not depend on PostgreSQL.
 
+## Staff access
+
+```sh
+docker compose --env-file .env.go -f compose.go.yaml exec web \
+  merge-pipeline staff create staff@example.com 'Pipeline Staff'
+```
+
+The command accepts a password without echoing it. For automation, pass `--password-stdin` before the email and pipe one password from your secret manager; never put the password in arguments. Passwords must contain at least 12 characters and at most 72 UTF-8 bytes. Staff records are new and do not reuse Laravel credentials.
+
+The browser login screen is part of S7. Until then, sign in via a same-origin client using the [API contract and fixtures](api/v1/contract.md). Staff sessions expire after 12 hours and are revoked on logout or rotation. The binary defaults to Secure, HttpOnly `__Host-` cookies; the loopback development stack opts out of Secure so plain HTTP can work. Set `MERGE_PIPELINE_GO_SECURE_COOKIES=true` when using the stack behind a TLS ingress, or retain the binary's secure default outside Compose. The full River UI at `/admin/queues/` requires a current staff session; its mutation methods are disabled.
+
+Sign-in is limited to five attempts per email and peer IP per minute, and 30 per peer IP across all emails. The development stack does not trust forwarded IP headers. Traffic through an unconfigured reverse proxy shares that proxy's rate limit.
+
 ## Versions and checks
 
-- Go 1.26.4, PostgreSQL 18, Gin 1.12.0, pgx 5.13.0, Goose 3.27.0, and River 0.51.2. S2 will embed River UI 0.23.0, which declares River 0.51.2 and pgx 5.13.0.
-- Regenerate checked-in queries from the repo root with `sqlc generate` using sqlc 1.30.0. App migrations are embedded in the binary; River applies its own migrations separately. Fresh migrations create a persistent installation namespace and leave upstream writes disabled; no remote mutations are implemented in S1.
+- Go 1.26.4, PostgreSQL 18, Gin 1.12.0, pgx 5.13.0, Goose 3.27.0, River 0.51.2, and embedded River UI 0.23.0.
+- Regenerate checked-in queries from the repo root with `sqlc generate` using sqlc 1.30.0. App migrations are embedded in the binary; River applies its own migrations separately. Fresh migrations create a persistent installation namespace and leave upstream writes disabled; no remote mutations are implemented in the Go stack yet.
 - The worker runs one job per queue concurrently. Jobs default to three attempts and a 15-minute timeout, with River rescue after 20 minutes. The worker stops claiming jobs on shutdown, escalates to cancellation after 15 minutes, and has 15 seconds more to stop. Compose allows 16 minutes. S1 defines a 10-minute OpenCode deadline and a two-minute HTTP provider client timeout; provider execution is not wired yet.
 
 Run against a disposable PostgreSQL server. `GO_TEST_DATABASE_URL` must identify a role with `CREATEDB` privileges; tests create and drop their own databases and do not use the referenced database as app storage.

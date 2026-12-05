@@ -21,13 +21,13 @@ func NewRouter(ready func(context.Context) error) *gin.Engine {
 	// Do not dump requests or panic values (these can contain credentials).
 	router.Use(gin.CustomRecoveryWithWriter(nil, func(c *gin.Context, _ any) {
 		slog.ErrorContext(c.Request.Context(), "HTTP handler panicked", "route", c.FullPath())
-		abort(c, http.StatusInternalServerError, "internal_error", "An internal error occurred.")
+		Fail(c, http.StatusInternalServerError, "internal_error", "An internal error occurred.")
 	}))
 	router.NoRoute(func(c *gin.Context) {
-		abort(c, http.StatusNotFound, "not_found", "Route not found.")
+		Fail(c, http.StatusNotFound, "not_found", "Route not found.")
 	})
 	router.NoMethod(func(c *gin.Context) {
-		abort(c, http.StatusMethodNotAllowed, "method_not_allowed", "Method not allowed.")
+		Fail(c, http.StatusMethodNotAllowed, "method_not_allowed", "Method not allowed.")
 	})
 	statusOK := func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) }
 	router.GET("/health/live", statusOK)
@@ -35,16 +35,12 @@ func NewRouter(ready func(context.Context) error) *gin.Engine {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
 		defer cancel()
 		if err := ready(ctx); err != nil {
-			abort(c, http.StatusServiceUnavailable, "not_ready", "Database is not ready.")
+			Fail(c, http.StatusServiceUnavailable, "not_ready", "Database is not ready.")
 			return
 		}
 		statusOK(c)
 	})
 	return router
-}
-
-func abort(c *gin.Context, status int, code, message string) {
-	c.AbortWithStatusJSON(status, gin.H{"code": code, "message": message})
 }
 
 func Run(ctx context.Context, addr string, handler http.Handler) error {

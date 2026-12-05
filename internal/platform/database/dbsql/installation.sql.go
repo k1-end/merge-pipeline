@@ -31,6 +31,9 @@ func (q *Queries) GetInstallation(ctx context.Context) (GetInstallationRow, erro
 
 const ready = `-- name: Ready :one
 SELECT EXISTS (SELECT 1 FROM installation WHERE singleton)
+    AND to_regclass('app_user') IS NOT NULL
+    AND to_regclass('staff_session') IS NOT NULL
+    AND to_regclass('staff_login_attempt') IS NOT NULL
     AND to_regclass('river_job') IS NOT NULL
     AND to_regclass('river_queue') IS NOT NULL AS ready
 `
