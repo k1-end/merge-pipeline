@@ -1,0 +1,173 @@
+package gitremote
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"iter"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+)
+
+const (
+	pageSize    = 100
+	maxPages    = 1000
+	maxResponse = 4 << 20
+)
+
+// Failure messages are suitable for logs and job metadata. They never include
+// a response body, request URL, or a lower-level HTTP error.
+type Failure struct {
+	Message   string
+	Retryable bool
+}
+
+func (e *Failure) Error() string { return e.Message }
+
+type Client struct {
+	kind  string
+	base  *url.URL
+	token string
+	http  *http.Client
+}
+
+type Project struct {
+	ID                                              int64
+	Name, FullName, WebURL, CloneURL, DefaultBranch string
+}
+
+func (t *Transport) Client(kind, base, token string) (*Client, error) {
+	endpoint, err := Endpoint(base)
+	if err != nil || (kind != "github" && kind != "gitlab") {
+		return nil, &Failure{Message: "Invalid Git source endpoint."}
+	}
+	if token == "" {
+		return nil, &Failure{Message: "Git source has no access token."}
+	}
+	return &Client{kind: kind, base: endpoint, token: token, http: t.httpClient(endpoint)}, nil
+}
+
+func (c *Client) Test(ctx context.Context) error {
+	var user struct{ ID int64 }
+	if err := c.get(ctx, "user", nil, &user); err != nil {
+		return err
+	}
+	if user.ID <= 0 {
+		return &Failure{Message: "Git host did not return an authenticated user."}
+	}
+	return nil
+}
+
+func (c *Client) Projects(ctx context.Context) iter.Seq2[Project, error] {
+	return func(yield func(Project, error) bool) {
+		path, params := "user/repos", url.Values{"sort": {"updated"}}
+		if c.kind == "gitlab" {
+			path, params = "projects", url.Values{"membership": {"true"}}
+		}
+		params.Set("per_page", strconv.Itoa(pageSize))
+		for page := 1; page <= maxPages; page++ {
+			params.Set("page", strconv.Itoa(page))
+			var batch []struct {
+				ID            int64  `json:"id"`
+				Name          string `json:"name"`
+				FullName      string `json:"full_name"`
+				Namespace     string `json:"path_with_namespace"`
+				HTMLURL       string `json:"html_url"`
+				WebURL        string `json:"web_url"`
+				CloneURL      string `json:"clone_url"`
+				RepoURL       string `json:"http_url_to_repo"`
+				DefaultBranch string `json:"default_branch"`
+			}
+			if err := c.get(ctx, path, params, &batch); err != nil {
+				yield(Project{}, err)
+				return
+			}
+			if batch == nil || len(batch) > pageSize {
+				yield(Project{}, &Failure{Message: "Git host returned an invalid project page."})
+				return
+			}
+			for _, row := range batch {
+				fullName, webURL, cloneURL := row.FullName, row.HTMLURL, row.CloneURL
+				if c.kind == "gitlab" {
+					fullName, webURL, cloneURL = row.Namespace, row.WebURL, row.RepoURL
+				}
+				if row.ID <= 0 || !ValidText(row.Name, 255) || !ValidText(fullName, 1024) {
+					yield(Project{}, &Failure{Message: "Git host returned an invalid project."})
+					return
+				}
+				branch := row.DefaultBranch
+				if !ValidText(branch, 255) {
+					branch = "main"
+				}
+				project := Project{row.ID, row.Name, fullName, SafeLink(webURL), SafeLink(cloneURL), branch}
+				if !yield(project, nil) {
+					return
+				}
+			}
+			if len(batch) < pageSize {
+				return
+			}
+		}
+		yield(Project{}, &Failure{Message: "Git host pagination safety limit reached."})
+	}
+}
+
+func (c *Client) get(ctx context.Context, relativePath string, query url.Values, out any) error {
+	// Only internal, relative provider routes are accepted. Pagination never
+	// follows a provider-controlled link or changes the authorized destination.
+	if !basePath.MatchString("/"+relativePath) || relativePath == "" ||
+		strings.Contains("/"+relativePath+"/", "/../") || strings.Contains("/"+relativePath+"/", "/./") {
+		return &Failure{Message: "Invalid Git API route."}
+	}
+	destination := *c.base
+	destination.Path += "/" + relativePath
+	destination.RawQuery = query.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, destination.String(), nil)
+	if err != nil {
+		return &Failure{Message: "Invalid Git API request."}
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	resp, err := c.http.Do(req)
+	if errors.Is(err, errUnapproved) {
+		return &Failure{Message: "Git host resolved to an unapproved address."}
+	}
+	if err != nil {
+		return &Failure{Message: "Git host connection failed.", Retryable: true}
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return &Failure{
+			Message: fmt.Sprintf("Git host returned HTTP %d.", resp.StatusCode),
+			Retryable: resp.StatusCode == 408 || resp.StatusCode == 429 || resp.StatusCode >= 500 ||
+				(resp.StatusCode == 403 && resp.Header.Get("X-RateLimit-Remaining") == "0"),
+		}
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
+	if err != nil {
+		return &Failure{Message: "Git host response was interrupted.", Retryable: true}
+	}
+	if len(body) > maxResponse || json.Unmarshal(body, out) != nil {
+		return &Failure{Message: "Git host returned an oversized or invalid response."}
+	}
+	return nil
+}
+
+func ValidText(value string, max int) bool {
+	return strings.TrimSpace(value) != "" && len(value) <= max && !strings.ContainsAny(value, "\x00\r\n")
+}
+
+// SafeLink validates display metadata only. It does not authorize sending Git
+// credentials to the URL; clone/fetch must enforce their own origin binding.
+func SafeLink(value string) string {
+	u, err := url.Parse(value)
+	if err != nil || len(value) > 2048 || u.User != nil || u.Hostname() == "" ||
+		(u.Scheme != "http" && u.Scheme != "https") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return ""
+	}
+	return u.String()
+}

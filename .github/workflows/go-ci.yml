@@ -23,6 +23,7 @@ jobs:
     env:
       GO_TEST_DATABASE_URL: postgres://postgres:integration-only@127.0.0.1:5432/merge_pipeline_go_test?sslmode=disable
       MERGE_PIPELINE_GO_DB_PASSWORD: compose-config-only
+      MERGE_PIPELINE_ENCRYPTION_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

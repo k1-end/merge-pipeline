@@ -15,8 +15,11 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
+	"github.com/k1-end/merge-pipeline/internal/gitcatalog"
+	"github.com/k1-end/merge-pipeline/internal/gitremote"
 	"github.com/k1-end/merge-pipeline/internal/platform/database"
 	"github.com/k1-end/merge-pipeline/internal/platform/jobs"
+	"github.com/k1-end/merge-pipeline/internal/platform/secrets"
 	"github.com/k1-end/merge-pipeline/internal/platform/web"
 	"github.com/k1-end/merge-pipeline/internal/queueui"
 	"github.com/k1-end/merge-pipeline/internal/staff"
@@ -59,6 +62,19 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 	}
 	defer pool.Close()
 
+	var catalog *gitcatalog.Catalog
+	if command == "web" || command == "worker" {
+		box, err := secrets.New(os.Getenv("MERGE_PIPELINE_ENCRYPTION_KEY"))
+		if err != nil {
+			return err
+		}
+		transport, err := gitremote.NewTransport(os.Getenv("MERGE_PIPELINE_GIT_PRIVATE_ENDPOINTS"))
+		if err != nil {
+			return err
+		}
+		catalog = gitcatalog.New(pool, box, transport)
+	}
+
 	switch command {
 	case "web":
 		if os.Getenv("GIN_MODE") == "" {
@@ -88,11 +104,13 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 		router := web.NewRouter(database.Readiness(pool))
 		auth := staff.New(pool, secureCookies, logger)
 		queueui.Mount(router, auth, ui)
-		auth.Register(router)
+		catalog.Register(auth.Register(router), client)
 		logger.Info("starting HTTP server", "address", addr)
 		return web.Run(ctx, addr, router)
 	case "worker":
-		client, err := jobs.NewClient(pool, jobs.NewWorkers(), logger)
+		workers := jobs.NewWorkers()
+		catalog.RegisterWorkers(workers)
+		client, err := jobs.NewClient(pool, workers, logger)
 		if err != nil {
 			return err
 		}

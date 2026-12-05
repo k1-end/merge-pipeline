@@ -17,6 +17,11 @@ x-postgres-env: &postgres-env
   # an external database rather than reusing this development configuration.
   PGSSLMODE: disable
 
+x-app-env: &app-env
+  <<: *postgres-env
+  MERGE_PIPELINE_ENCRYPTION_KEY: ${MERGE_PIPELINE_ENCRYPTION_KEY:?Set MERGE_PIPELINE_ENCRYPTION_KEY in .env.go}
+  MERGE_PIPELINE_GIT_PRIVATE_ENDPOINTS: ${MERGE_PIPELINE_GIT_PRIVATE_ENDPOINTS:-}
+
 services:
   db:
     image: ${MERGE_PIPELINE_GO_POSTGRES_IMAGE:-postgres:18-alpine}
@@ -49,7 +54,7 @@ services:
       target: web
     command: [web]
     environment:
-      <<: *postgres-env
+      <<: *app-env
       MERGE_PIPELINE_HTTP_ADDR: 0.0.0.0:8080
       MERGE_PIPELINE_SECURE_COOKIES: ${MERGE_PIPELINE_GO_SECURE_COOKIES:-false}
       GIN_MODE: release
@@ -65,7 +70,7 @@ services:
       <<: *build
       target: worker
     command: [worker]
-    environment: *postgres-env
+    environment: *app-env
     depends_on:
       migrate: {condition: service_completed_successfully}
     init: true

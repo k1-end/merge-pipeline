@@ -1,12 +1,13 @@
 # Go port development
 
-This is S2 of the [Go port plan](../plans/go-port.md). The Go stack supports staff sessions, read-only queue inspection, health checks, and queue probes. Keep using Laravel for the dashboard, webhooks, and reviews. Do not mount Laravel volumes, reuse its database credentials, or repoint its webhooks.
+The Go stack supports staff sessions, read-only queue inspection, and Git source and project setup through S3a of the [Go port plan](../plans/go-port.md). Keep using Laravel for the dashboard, webhook intake, sync, and reviews. Do not mount Laravel volumes, reuse its database credentials, or repoint its webhooks.
 
 ## Start the isolated stack
 
 ```sh
 cp .env.go.example .env.go
-# Set a fresh MERGE_PIPELINE_GO_DB_PASSWORD in .env.go before proceeding.
+# Set a fresh MERGE_PIPELINE_GO_DB_PASSWORD and MERGE_PIPELINE_ENCRYPTION_KEY
+# in .env.go before proceeding. Generate the encryption key with openssl rand -base64 32.
 docker compose --env-file .env.go -f compose.go.yaml up -d --build
 curl -fsS http://127.0.0.1:8080/health/live
 curl -fsS http://127.0.0.1:8080/health/ready
@@ -23,7 +24,7 @@ docker compose --env-file .env.go -f compose.go.yaml exec db \
   -c "SELECT id, queue, state, attempt FROM river_job WHERE kind = 'queue_probe' ORDER BY id DESC LIMIT 2"
 ```
 
-For a host binary, set `MERGE_PIPELINE_DATABASE_URL` or pgx's `PGHOST` and related `PG*` variables, then run `go run ./cmd/merge-pipeline migrate`, `web`, or `worker`. The host binary defaults to `127.0.0.1:8080`; override with `MERGE_PIPELINE_HTTP_ADDR`. Readiness returns `503` when PostgreSQL cannot serve the app and River schema check. Liveness does not depend on PostgreSQL.
+For a host binary, set `MERGE_PIPELINE_DATABASE_URL` or pgx's `PGHOST` and related `PG*` variables, then run `go run ./cmd/merge-pipeline migrate`, `web`, or `worker`. Set `MERGE_PIPELINE_ENCRYPTION_KEY` for `web` and `worker`. The host binary defaults to `127.0.0.1:8080`; override with `MERGE_PIPELINE_HTTP_ADDR`. Readiness returns `503` when PostgreSQL cannot serve the app and River schema check. Liveness does not depend on PostgreSQL.
 
 ## Staff access
 
@@ -38,6 +39,14 @@ The browser login screen is part of S7. Until then, sign in via a same-origin cl
 
 Sign-in is limited to five attempts per email and peer IP per minute, and 30 per peer IP across all emails. The development stack does not trust forwarded IP headers. Traffic through an unconfigured reverse proxy shares that proxy's rate limit.
 
+## Git sources
+
+Web and worker share the same deployment encryption key. Keep it with the deployment secrets: an existing database requires its original key to decrypt source credentials.
+
+Enter the Git API base URL, such as `https://api.github.com` or `https://gitlab.example.com/api/v4`. Install the Git server's issuing CA in the web and worker trust stores when using an internal CA. To allow a self-managed server on a private network, set `MERGE_PIPELINE_GIT_PRIVATE_ENDPOINTS` to the exact HTTPS origin and the approved CIDR, such as `https://gitlab.example.com=10.42.0.12/32`. Separate multiple approvals with commas; include a non-default port in the origin. An origin configured this way can only connect to its approved addresses. This applies to Git API connections. TLS certificate validation still applies, and Git API clients do not use proxy environment variables or follow redirects.
+
+Staff can test a source and queue project discovery through the API. Use River UI to inspect the discovery job by its returned ID while the application jobs API is still under development.
+
 ## Versions and checks
 
 - Go 1.26.4, PostgreSQL 18, Gin 1.12.0, pgx 5.13.0, Goose 3.27.0, River 0.51.2, and embedded River UI 0.23.0.
@@ -46,10 +55,13 @@ Sign-in is limited to five attempts per email and peer IP per minute, and 30 per
 
 Run against a disposable PostgreSQL server. `GO_TEST_DATABASE_URL` must identify a role with `CREATEDB` privileges; tests create and drop their own databases and do not use the referenced database as app storage.
 
+If Composer dependencies are installed in `vendor/`, run Go commands with `GOFLAGS=-mod=readonly` so Go uses its module cache instead of the PHP vendor directory.
+
 ```sh
 go vet ./...
 go test -race ./...
 GO_TEST_DATABASE_URL='postgres://postgres:integration-only@127.0.0.1:5432/merge_pipeline_go_test?sslmode=disable' \
   go test -race -tags=integration ./...
-MERGE_PIPELINE_GO_DB_PASSWORD=compose-config-only docker compose -f compose.go.yaml config --quiet
+MERGE_PIPELINE_GO_DB_PASSWORD=compose-config-only MERGE_PIPELINE_ENCRYPTION_KEY="$(openssl rand -base64 32)" \
+  docker compose -f compose.go.yaml config --quiet
 ```

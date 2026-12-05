@@ -17,6 +17,34 @@ type AppUser struct {
 	CreatedAt    pgtype.Timestamptz
 }
 
+type GitProject struct {
+	ID                      int64
+	SourceID                int64
+	ExternalID              int64
+	Name                    string
+	FullName                string
+	WebUrl                  string
+	CloneUrl                string
+	DefaultBranch           string
+	IsActive                bool
+	AutoReviewEnabled       bool
+	ReviewOnDraft           bool
+	AutoPostCommentsEnabled bool
+	LastSyncedAt            pgtype.Timestamptz
+}
+
+type GitSource struct {
+	ID                int64
+	Name              string
+	SourceType        string
+	BaseUrl           string
+	AccessToken       []byte
+	WebhookSecret     []byte
+	IsActive          bool
+	SyncEnabled       bool
+	ConnectionVersion int64
+}
+
 type Installation struct {
 	Singleton             bool
 	Namespace             pgtype.UUID
