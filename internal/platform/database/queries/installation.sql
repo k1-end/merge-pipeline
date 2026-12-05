@@ -1,0 +1,9 @@
+-- name: GetInstallation :one
+SELECT namespace, upstream_writes_enabled
+FROM installation
+WHERE singleton;
+
+-- name: Ready :one
+SELECT EXISTS (SELECT 1 FROM installation WHERE singleton)
+    AND to_regclass('river_job') IS NOT NULL
+    AND to_regclass('river_queue') IS NOT NULL AS ready;

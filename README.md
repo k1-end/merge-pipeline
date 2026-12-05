@@ -2,6 +2,8 @@
 
 Merge Pipeline is a Laravel 13 application for importing and reviewing merge requests from GitHub and GitLab, including self-hosted GitLab. Staff use the dashboard to manage projects and providers, trigger review and sync jobs, check execution logs, and publish inline findings. MySQL stores application data; Redis backs the queue, cache, and sessions.
 
+The [Go port foundation](docs/go-development.md) runs alongside Laravel in a separate development stack. It is not a replacement deployment yet.
+
 ## Start with Docker Compose
 
 Requires Docker Compose 2.24.4+ and a Linux host. The Compose file mounts the host's `/etc/localtime` and `/etc/timezone` read-only. Set `TIME_ZONE` to override the dashboard display zone; data and scheduled jobs remain on UTC.

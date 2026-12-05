@@ -1,0 +1,42 @@
+# Go port development
+
+This is S1 of the [Go port plan](../plans/go-port.md). The Go stack only exposes health checks and runs queue probes. Keep using Laravel for the dashboard, webhooks, and reviews. Do not mount Laravel volumes, reuse its database credentials, or repoint its webhooks.
+
+## Start the isolated stack
+
+```sh
+cp .env.go.example .env.go
+# Set a fresh MERGE_PIPELINE_GO_DB_PASSWORD in .env.go before proceeding.
+docker compose --env-file .env.go -f compose.go.yaml up -d --build
+curl -fsS http://127.0.0.1:8080/health/live
+curl -fsS http://127.0.0.1:8080/health/ready
+docker compose --env-file .env.go -f compose.go.yaml exec worker merge-pipeline queue-probe
+```
+
+The project name is `merge-pipeline-go`. PostgreSQL is not published to the host, and the web port is bound to loopback. Change `MERGE_PIPELINE_GO_PORT` if necessary. Compose runs `migrate` to completion before starting the web and worker services. Rerunning it is safe. The worker image contains Git and OpenCode, with no developer-home mount. If needed, set `MERGE_PIPELINE_GO_DEBIAN_MIRROR` to an approved HTTPS mirror serving both `/debian` and `/debian-security`.
+
+The probe command prints two River job IDs (in `default`, then `size-labeling`), only after both inserts commit. To inspect completion in the disposable stack:
+
+```sh
+docker compose --env-file .env.go -f compose.go.yaml exec db \
+  psql -U merge_pipeline_go -d merge_pipeline_go \
+  -c "SELECT id, queue, state, attempt FROM river_job WHERE kind = 'queue_probe' ORDER BY id DESC LIMIT 2"
+```
+
+For a host binary, set `MERGE_PIPELINE_DATABASE_URL` or pgx's `PGHOST` and related `PG*` variables, then run `go run ./cmd/merge-pipeline migrate`, `web`, or `worker`. The host binary defaults to `127.0.0.1:8080`; override with `MERGE_PIPELINE_HTTP_ADDR`. Readiness returns `503` when PostgreSQL cannot serve the app and River schema check. Liveness does not depend on PostgreSQL.
+
+## Versions and checks
+
+- Go 1.26.4, PostgreSQL 18, Gin 1.12.0, pgx 5.13.0, Goose 3.27.0, and River 0.51.2. S2 will embed River UI 0.23.0, which declares River 0.51.2 and pgx 5.13.0.
+- Regenerate checked-in queries from the repo root with `sqlc generate` using sqlc 1.30.0. App migrations are embedded in the binary; River applies its own migrations separately. Fresh migrations create a persistent installation namespace and leave upstream writes disabled; no remote mutations are implemented in S1.
+- The worker runs one job per queue concurrently. Jobs default to three attempts and a 15-minute timeout, with River rescue after 20 minutes. The worker stops claiming jobs on shutdown, escalates to cancellation after 15 minutes, and has 15 seconds more to stop. Compose allows 16 minutes. S1 defines a 10-minute OpenCode deadline and a two-minute HTTP provider client timeout; provider execution is not wired yet.
+
+Run against a disposable PostgreSQL server. `GO_TEST_DATABASE_URL` must identify a role with `CREATEDB` privileges; tests create and drop their own databases and do not use the referenced database as app storage.
+
+```sh
+go vet ./...
+go test -race ./...
+GO_TEST_DATABASE_URL='postgres://postgres:integration-only@127.0.0.1:5432/merge_pipeline_go_test?sslmode=disable' \
+  go test -race -tags=integration ./...
+MERGE_PIPELINE_GO_DB_PASSWORD=compose-config-only docker compose -f compose.go.yaml config --quiet
+```
