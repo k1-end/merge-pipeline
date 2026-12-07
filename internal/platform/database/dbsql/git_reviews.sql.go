@@ -168,7 +168,7 @@ func (q *Queries) InsertGitReviewFinding(ctx context.Context, arg InsertGitRevie
 }
 
 const listGitReviewFindings = `-- name: ListGitReviewFindings :many
-SELECT id, review_id, file_path, line_number, side, comment_type, severity, content, publication_status, publication_error, resolved FROM git_review_findings WHERE review_id=$1 ORDER BY id
+SELECT id, review_id, file_path, line_number, side, comment_type, severity, content, publication_status, publication_error, resolved, anchor, external_comment_id, external_comment_kind, resolved_at FROM git_review_findings WHERE review_id=$1 ORDER BY id
 `
 
 func (q *Queries) ListGitReviewFindings(ctx context.Context, reviewID int64) ([]GitReviewFinding, error) {
@@ -192,6 +192,10 @@ func (q *Queries) ListGitReviewFindings(ctx context.Context, reviewID int64) ([]
 			&i.PublicationStatus,
 			&i.PublicationError,
 			&i.Resolved,
+			&i.Anchor,
+			&i.ExternalCommentID,
+			&i.ExternalCommentKind,
+			&i.ResolvedAt,
 		); err != nil {
 			return nil, err
 		}

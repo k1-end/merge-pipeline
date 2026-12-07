@@ -92,6 +92,9 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	base, head, start := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	var githubClosed, commentDeleted atomic.Bool
 	var stateWrites atomic.Int32
+	var published atomic.Value
+	var publicationWrites atomic.Int32
+	var headMoved atomic.Bool
 	var aiStatus atomic.Int32
 	var aiCalls atomic.Int32
 	var blockAI atomic.Bool
@@ -168,10 +171,14 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 			if githubClosed.Load() {
 				state = "closed"
 			}
+			remoteHead := head
+			if headMoved.Load() {
+				remoteHead = start
+			}
 			fmt.Fprintf(w, `{"id":789,"number":9,"title":"Validate configuration","body":"Adds a check.","state":%q,"changed_files":1,
 				"created_at":"2026-05-01T09:00:00Z","updated_at":"2026-05-01T09:30:00Z","user":{"login":"dev"},
 				"html_url":"https://github.example/team/service/pull/9","head":{"sha":%q,"ref":"config-check"},
-				"base":{"sha":%q,"ref":"main","repo":{"id":823}}}`, state, head, base)
+				"base":{"sha":%q,"ref":"main","repo":{"id":823}}}`, state, remoteHead, base)
 		case "/github/api/v3/repos/team/service/pulls/10", "/github/api/v3/repos/team/service/pulls/12":
 			number := strings.TrimPrefix(r.URL.Path, "/github/api/v3/repos/team/service/pulls/")
 			state := "closed"
@@ -189,7 +196,25 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 			} else {
 				io.WriteString(w, `[{"id":42,"user":{"login":"reviewer"},"body":"Check this value."}]`)
 			}
-		case "/github/api/v3/repos/team/service/pulls/9/comments", "/github/api/v3/repos/team/service/pulls/9/reviews",
+		case "/github/api/v3/repos/team/service/pulls/9/comments":
+			if r.Method == http.MethodPost {
+				var comment struct {
+					Body, Path, Side string
+					Line             int
+					Commit           string `json:"commit_id"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&comment); err != nil || comment.Path != "settings.go" || comment.Line != 1 || comment.Side != "RIGHT" || comment.Commit != head || !strings.Contains(comment.Body, "<!-- merge-pipeline: ") {
+					t.Error("invalid pinned comment payload")
+				}
+				publicationWrites.Add(1)
+				published.Store(comment.Body)
+				io.WriteString(w, `{"id":12345}`)
+			} else if body, ok := published.Load().(string); ok {
+				fmt.Fprintf(w, `[{"id":12345,"path":"settings.go","line":1,"side":"RIGHT","commit_id":%q,"body":%s}]`, head, mustJSON(body))
+			} else {
+				io.WriteString(w, `[]`)
+			}
+		case "/github/api/v3/repos/team/service/pulls/9/reviews",
 			"/github/api/v3/repos/team/service/pulls/10/files", "/github/api/v3/repos/team/service/pulls/10/comments", "/github/api/v3/repos/team/service/pulls/10/reviews", "/github/api/v3/repos/team/service/issues/10/comments",
 			"/github/api/v3/repos/team/service/pulls/12/files", "/github/api/v3/repos/team/service/pulls/12/comments", "/github/api/v3/repos/team/service/pulls/12/reviews", "/github/api/v3/repos/team/service/issues/12/comments",
 			"/self-managed/api/v4/projects/761/merge_requests/27/discussions", "/self-managed/api/v4/projects/761/merge_requests":
@@ -225,7 +250,7 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	}
 	catalog := gitcatalog.New(pool, box, transport)
 	providerService := ai.New(pool, box, transport, 10)
-	reviewService := reviews.New(pool, providerService, nil)
+	reviewService := reviews.New(pool, providerService, catalog, reviews.PublicationIntent(queue))
 	repositoryCache := repocache.New(pool, catalog, t.TempDir())
 	var failIntent atomic.Bool
 	failIntent.Store(true)
@@ -534,6 +559,7 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 		}
 	}
 	actionID, detailPath := reserve()
+	completedPath := detailPath
 	check(serve("POST", reviewPath, "", staffHeaders, cookies...), http.StatusConflict)
 	waitReview(actionID, rivertype.JobStateRetryable)
 	count("SELECT count(*) FROM git_review_findings", 0)
@@ -720,6 +746,84 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	if stateWrites.Load() != 1 {
 		t.Fatalf("expected a single remote state mutation, got %d", stateWrites.Load())
 	}
+	if err := q.SetUpstreamWriteFence(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	assertJSONFields(t, check(serve("POST", completedPath+"/comments", "", staffHeaders, cookies...), http.StatusConflict), `"code":"upstream_writes_fenced"`)
+	var finding int64
+	if err := pool.QueryRow(ctx, `SELECT min(id) FROM git_review_findings`).Scan(&finding); err != nil {
+		t.Fatal(err)
+	}
+	resolutionPath := completedPath + "/findings/" + strconv.FormatInt(finding, 10) + "/resolution"
+	assertJSONFields(t, check(serve("PATCH", resolutionPath, `{"resolved":true}`, staffHeaders, cookies...), http.StatusOK), `"resolved":true`)
+	if publicationWrites.Load() != 0 {
+		t.Fatal("local resolution or fenced publication wrote upstream")
+	}
+	if err := q.SetUpstreamWriteFence(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		CREATE FUNCTION fail_fixture_publication() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'fixture commit failure'; END $$;
+		CREATE CONSTRAINT TRIGGER fail_fixture_publication AFTER UPDATE ON git_review_findings DEFERRABLE INITIALLY DEFERRED
+		FOR EACH ROW WHEN (NEW.publication_status = 'posted') EXECUTE FUNCTION fail_fixture_publication();`); err != nil {
+		t.Fatal(err)
+	}
+	queuePublication := func(path string) int64 {
+		response := check(serve("POST", path, "", staffHeaders, cookies...), http.StatusAccepted)
+		id, _ := strconv.ParseInt(jsonString(t, response, "job_id"), 10, 64)
+		return id
+	}
+	pubID := queuePublication(completedPath + "/comments")
+	waitReview(pubID, rivertype.JobStateRetryable)
+	count(`SELECT count(*) FROM git_review_findings WHERE publication_status='posted'`, 0)
+	if _, err := pool.Exec(ctx, `DROP TRIGGER fail_fixture_publication ON git_review_findings`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := worker.JobRetry(ctx, pubID); err != nil {
+		t.Fatal(err)
+	}
+	waitReview(pubID, rivertype.JobStateCompleted)
+	assertJSONFields(t, check(serve("GET", completedPath, "", staffHeaders, cookies...), http.StatusOK), `"publication_status":"posted"`, `"fallback":false`, `"resolved":true`)
+	if publicationWrites.Load() != 1 {
+		t.Fatalf("recovery duplicated a remote comment: %d", publicationWrites.Load())
+	}
+	check(serve("PATCH", projectPath, `{"auto_post_comments_enabled":true}`, staffHeaders, cookies...), http.StatusOK)
+	if _, err := pool.Exec(ctx, `
+		CREATE FUNCTION fail_fixture_publication_intent() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'fixture intent commit failure'; END $$;
+		CREATE CONSTRAINT TRIGGER fail_fixture_publication_intent AFTER INSERT ON river_job DEFERRABLE INITIALLY DEFERRED
+		FOR EACH ROW WHEN (NEW.kind = 'review_publish') EXECUTE FUNCTION fail_fixture_publication_intent();`); err != nil {
+		t.Fatal(err)
+	}
+	autoPublishReview, _ := reserve()
+	waitReview(autoPublishReview, rivertype.JobStateRetryable)
+	count(fmt.Sprintf(`SELECT count(*) FROM git_reviews WHERE job_id=%d AND status='completed'`, autoPublishReview), 0)
+	count(`SELECT count(*) FROM river_job WHERE kind='review_publish'`, 1)
+	if _, err := pool.Exec(ctx, `DROP TRIGGER fail_fixture_publication_intent ON river_job`); err != nil {
+		t.Fatal(err)
+	}
+	headMoved.Store(true)
+	if _, err := worker.JobRetry(ctx, autoPublishReview); err != nil {
+		t.Fatal(err)
+	}
+	waitReview(autoPublishReview, rivertype.JobStateCompleted)
+	var automaticPublicationID int64
+	if err := pool.QueryRow(ctx, `SELECT max(id) FROM river_job WHERE kind='review_publish'`).Scan(&automaticPublicationID); err != nil {
+		t.Fatal(err)
+	}
+	waitReview(automaticPublicationID, rivertype.JobStateCompleted)
+	latestPub := queuePublication("/api/v1/merge-requests/" + requestID + "/comments")
+	waitReview(latestPub, rivertype.JobStateCompleted)
+	count(`SELECT count(*) FROM git_review_findings WHERE publication_status='blocked' AND publication_error LIKE 'The reviewed diff is stale%'`, 1)
+	if publicationWrites.Load() != 1 {
+		t.Fatal("publication wrote to a moved revision")
+	}
+}
+
+func mustJSON(value string) []byte {
+	data, _ := json.Marshal(value)
+	return data
 }
 
 func waitForEvent(t *testing.T, ctx context.Context, events <-chan *river.Event, id int64, state rivertype.JobState) {

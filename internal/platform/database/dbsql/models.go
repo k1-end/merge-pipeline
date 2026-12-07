@@ -143,17 +143,21 @@ type GitReviewBatch struct {
 }
 
 type GitReviewFinding struct {
-	ID                int64
-	ReviewID          int64
-	FilePath          string
-	LineNumber        pgtype.Int4
-	Side              string
-	CommentType       string
-	Severity          string
-	Content           string
-	PublicationStatus string
-	PublicationError  pgtype.Text
-	Resolved          bool
+	ID                  int64
+	ReviewID            int64
+	FilePath            string
+	LineNumber          pgtype.Int4
+	Side                string
+	CommentType         string
+	Severity            string
+	Content             string
+	PublicationStatus   string
+	PublicationError    pgtype.Text
+	Resolved            bool
+	Anchor              []byte
+	ExternalCommentID   pgtype.Int8
+	ExternalCommentKind pgtype.Text
+	ResolvedAt          pgtype.Timestamptz
 }
 
 type GitReviewLog struct {

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/k1-end/merge-pipeline/internal/ai"
+	"github.com/k1-end/merge-pipeline/internal/gitcatalog"
 	"github.com/k1-end/merge-pipeline/internal/platform/database/dbsql"
 	"github.com/k1-end/merge-pipeline/internal/platform/jobs"
 	"github.com/riverqueue/river"
@@ -27,11 +28,12 @@ type Service struct {
 	pool      *pgxpool.Pool
 	queries   *dbsql.Queries
 	runner    Runner
+	catalog   *gitcatalog.Catalog
 	completed CompletedIntent
 }
 
-func New(pool *pgxpool.Pool, runner Runner, completed CompletedIntent) *Service {
-	return &Service{pool: pool, queries: dbsql.New(pool), runner: runner, completed: completed}
+func New(pool *pgxpool.Pool, runner Runner, catalog *gitcatalog.Catalog, completed CompletedIntent) *Service {
+	return &Service{pool: pool, queries: dbsql.New(pool), runner: runner, catalog: catalog, completed: completed}
 }
 
 type reviewJob struct {
@@ -108,6 +110,7 @@ func reserveRevision(ctx context.Context, tx pgx.Tx, q *dbsql.Queries, queue *ri
 func bigint(id int64) pgtype.Int8 { return pgtype.Int8{Int64: id, Valid: true} }
 
 func (s *Service) RegisterWorkers(workers *river.Workers) {
+	river.AddWorker(workers, &publicationWorker{service: s})
 	river.AddWorker(workers, &reviewWorker{service: s})
 	river.AddWorker(workers, &automaticWorker{service: s})
 	river.AddWorker(workers, &batchWorker{service: s})

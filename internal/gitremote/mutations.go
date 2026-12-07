@@ -6,6 +6,71 @@ import (
 	"strconv"
 )
 
+type Anchor struct {
+	OldPath, NewPath string
+	OldLine, NewLine int
+	Side             string
+	Fallback         bool
+}
+
+func (a Anchor) Line() int {
+	if a.Side == "old" {
+		return a.OldLine
+	}
+	return a.NewLine
+}
+
+func (c *Client) PostInlineComment(ctx context.Context, guard WriteGuard, projectID int64, fullName string, iid int64, refs Refs, anchor Anchor, body string) (Discussion, error) {
+	path, err := c.mergeRequestRoute(projectID, fullName, iid)
+	if err != nil {
+		return Discussion{}, err
+	}
+	missing := &Failure{Message: "Git host did not return an inline comment ID.", Retryable: true}
+	if !validSHA(refs.Head) || !validSHA(refs.Base) || anchor.Line() <= 0 || anchor.NewPath == "" || anchor.OldPath == "" {
+		return Discussion{}, &Failure{Message: "Inline comment position is invalid."}
+	}
+	if c.kind == "github" {
+		side := "RIGHT"
+		if anchor.Side == "old" {
+			side = "LEFT"
+		}
+		payload := map[string]any{"body": body, "path": anchor.NewPath, "line": anchor.Line(), "side": side, "commit_id": refs.Head}
+		var result struct {
+			ID int64 `json:"id"`
+		}
+		if err := c.request(ctx, http.MethodPost, path+"/comments", nil, payload, &result, guard); err != nil {
+			return Discussion{}, err
+		}
+		if result.ID <= 0 {
+			return Discussion{}, missing
+		}
+		return Discussion{Kind: "github_review_comment", ExternalID: result.ID}, nil
+	}
+	if !validSHA(refs.Start) {
+		return Discussion{}, &Failure{Message: "GitLab requires a pinned start SHA."}
+	}
+	position := map[string]any{"position_type": "text", "base_sha": refs.Base, "start_sha": refs.Start, "head_sha": refs.Head,
+		"old_path": anchor.OldPath, "new_path": anchor.NewPath}
+	if anchor.OldLine > 0 {
+		position["old_line"] = anchor.OldLine
+	}
+	if anchor.NewLine > 0 {
+		position["new_line"] = anchor.NewLine
+	}
+	var result struct {
+		Notes []struct {
+			ID int64 `json:"id"`
+		} `json:"notes"`
+	}
+	if err := c.request(ctx, http.MethodPost, path+"/discussions", nil, map[string]any{"body": body, "position": position}, &result, guard); err != nil {
+		return Discussion{}, err
+	}
+	if len(result.Notes) == 0 || result.Notes[0].ID <= 0 {
+		return Discussion{}, missing
+	}
+	return Discussion{Kind: "gitlab_note", ExternalID: result.Notes[0].ID}, nil
+}
+
 func (c *Client) mergeRequestRoute(projectID int64, fullName string, iid int64) (string, error) {
 	if projectID <= 0 || iid <= 0 {
 		return "", &Failure{Message: "Invalid Git merge request identity."}
@@ -22,27 +87,35 @@ func (c *Client) mergeRequestRoute(projectID int64, fullName string, iid int64) 
 }
 
 func (c *Client) RequestState(ctx context.Context, projectID int64, fullName string, iid, externalID int64) (state, head string, err error) {
+	state, refs, err := c.RequestRevision(ctx, projectID, fullName, iid, externalID)
+	return state, refs.Head, err
+}
+
+func (c *Client) RequestRevision(ctx context.Context, projectID int64, fullName string, iid, externalID int64) (state string, refs Refs, err error) {
 	path, err := c.mergeRequestRoute(projectID, fullName, iid)
 	if err != nil {
-		return "", "", err
+		return "", Refs{}, err
 	}
 	invalid := &Failure{Message: "Git host returned a different or invalid merge request."}
 	if c.kind == "gitlab" {
 		var row gitlabMergeRequest
 		if err := c.get(ctx, path, nil, &row); err != nil {
-			return "", "", err
+			return "", Refs{}, err
 		}
 		if row.ID != externalID || !row.matches(projectID, iid) {
-			return "", "", invalid
+			return "", Refs{}, invalid
 		}
-		return row.State, row.SHA, nil
+		if row.SHA != "" && row.Refs.Head != row.SHA {
+			return "", Refs{}, unstableDiff()
+		}
+		return row.State, row.Refs, nil
 	}
 	var row githubPull
 	if err := c.get(ctx, path, nil, &row); err != nil {
-		return "", "", err
+		return "", Refs{}, err
 	}
 	if row.ID != externalID || row.Number != iid || row.Base.Repo.ID != projectID {
-		return "", "", invalid
+		return "", Refs{}, invalid
 	}
 	state = row.State
 	if row.Merged != nil {
@@ -50,7 +123,7 @@ func (c *Client) RequestState(ctx context.Context, projectID int64, fullName str
 	} else if state == "open" {
 		state = "opened"
 	}
-	return state, row.Head.SHA, nil
+	return state, Refs{Base: row.Base.SHA, Head: row.Head.SHA}, nil
 }
 
 func (c *Client) UpdateState(ctx context.Context, guard WriteGuard, projectID int64, fullName string, iid int64, action, head string) error {

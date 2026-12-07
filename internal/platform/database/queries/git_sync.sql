@@ -24,7 +24,12 @@ INSERT INTO git_discussions (merge_request_id, provider_kind, external_id, detai
 ON CONFLICT (merge_request_id, provider_kind, external_id) DO UPDATE SET details = excluded.details, deleted_at = NULL;
 
 -- name: ListGitDiscussions :many
-SELECT id, details FROM git_discussions WHERE merge_request_id = $1 AND deleted_at IS NULL ORDER BY id;
+SELECT d.id, d.details, coalesce((
+    SELECT f.id FROM git_review_findings f JOIN git_reviews r ON r.id = f.review_id
+    WHERE r.merge_request_id = d.merge_request_id AND f.external_comment_kind = d.provider_kind AND f.external_comment_id = d.external_id
+    ORDER BY f.id LIMIT 1
+), 0)::bigint AS linked_finding_id
+FROM git_discussions d WHERE d.merge_request_id = $1 AND d.deleted_at IS NULL ORDER BY d.id;
 
 -- name: FinishGitDiscussionRefresh :exec
 UPDATE git_merge_requests SET discussion_synced_at = now(), discussion_error = NULL WHERE id = $1;

@@ -1,6 +1,7 @@
 package reviews
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -34,6 +35,9 @@ func (s *Service) Register(api *gin.RouterGroup, queue *river.Client[pgx.Tx]) {
 	})
 	api.GET("/reviews/:id", s.detail)
 	api.GET("/reviews/:id/execution-log", s.logs)
+	api.POST("/reviews/:id/comments", s.requestPublication(queue, false))
+	api.POST("/merge-requests/:id/comments", s.requestPublication(queue, true))
+	api.PATCH("/reviews/:id/findings/:finding/resolution", s.resolveFinding)
 	api.POST("/reviews/:id/rerun", func(c *gin.Context) {
 		id, ok := pathID(c)
 		if !ok {
@@ -112,7 +116,7 @@ func (s *Service) detail(c *gin.Context) {
 	for _, finding := range findings {
 		items = append(items, gin.H{"id": idString(finding.ID), "file_path": finding.FilePath, "line_number": finding.LineNumber, "side": finding.Side,
 			"comment_type": finding.CommentType, "severity": finding.Severity, "content": finding.Content, "resolved": finding.Resolved,
-			"publication_status": finding.PublicationStatus, "publication_error": finding.PublicationError, "anchor": nil})
+			"publication_status": finding.PublicationStatus, "publication_error": finding.PublicationError, "anchor": json.RawMessage(finding.Anchor)})
 	}
 	c.JSON(http.StatusOK, gin.H{"id": idString(review.ID), "job_id": idString(review.JobID.Int64), "merge_request_id": idString(review.MergeRequestID), "title": mr.GitMergeRequest.Title,
 		"head_sha": revision.HeadSha, "base_sha": revision.BaseSha, "start_sha": revision.StartSha, "provider": review.ProviderName, "model": review.Model,

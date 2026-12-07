@@ -109,7 +109,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 				}
 			}
 			aiProviders = ai.New(pool, box, aiTransport, budget)
-			reviewService = reviews.New(pool, aiProviders, nil)
+			reviewService = reviews.New(pool, aiProviders, catalog, reviews.PublicationIntent(enqueuer))
 			cacheDir := os.Getenv("MERGE_PIPELINE_REPOSITORY_CACHE")
 			if cacheDir == "" {
 				cacheDir = "/home/merge-pipeline/repository-cache"

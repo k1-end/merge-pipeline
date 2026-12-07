@@ -125,12 +125,18 @@ func (q *Queries) ListGitDiscussionTargets(ctx context.Context, projectID int64)
 }
 
 const listGitDiscussions = `-- name: ListGitDiscussions :many
-SELECT id, details FROM git_discussions WHERE merge_request_id = $1 AND deleted_at IS NULL ORDER BY id
+SELECT d.id, d.details, coalesce((
+    SELECT f.id FROM git_review_findings f JOIN git_reviews r ON r.id = f.review_id
+    WHERE r.merge_request_id = d.merge_request_id AND f.external_comment_kind = d.provider_kind AND f.external_comment_id = d.external_id
+    ORDER BY f.id LIMIT 1
+), 0)::bigint AS linked_finding_id
+FROM git_discussions d WHERE d.merge_request_id = $1 AND d.deleted_at IS NULL ORDER BY d.id
 `
 
 type ListGitDiscussionsRow struct {
-	ID      int64
-	Details []byte
+	ID              int64
+	Details         []byte
+	LinkedFindingID int64
 }
 
 func (q *Queries) ListGitDiscussions(ctx context.Context, mergeRequestID int64) ([]ListGitDiscussionsRow, error) {
@@ -142,7 +148,7 @@ func (q *Queries) ListGitDiscussions(ctx context.Context, mergeRequestID int64) 
 	var items []ListGitDiscussionsRow
 	for rows.Next() {
 		var i ListGitDiscussionsRow
-		if err := rows.Scan(&i.ID, &i.Details); err != nil {
+		if err := rows.Scan(&i.ID, &i.Details, &i.LinkedFindingID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

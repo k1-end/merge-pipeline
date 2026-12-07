@@ -67,7 +67,12 @@ func (s *Service) detail(c *gin.Context) {
 			web.Fail(c, http.StatusServiceUnavailable, "sync_unavailable", "Merge request discussions are unavailable.")
 			return
 		}
-		discussions = append(discussions, discussionView{ID: row.ID, Discussion: item})
+		var finding *string
+		if row.LinkedFindingID != 0 {
+			id := strconv.FormatInt(row.LinkedFindingID, 10)
+			finding = &id
+		}
+		discussions = append(discussions, discussionView{ID: row.ID, Discussion: item, LinkedFindingID: finding})
 	}
 	reviewRows, err := s.queries.ListGitRequestReviews(ctx, mr.ID)
 	if err != nil {
