@@ -5,7 +5,8 @@ SELECT EXISTS (SELECT 1 FROM git_reviews WHERE merge_request_id = $1 AND revisio
 SELECT id, provider_name, status, created_at FROM git_reviews WHERE merge_request_id = $1 ORDER BY id DESC;
 
 -- name: ListReviewRequests :many
-SELECT * FROM git_request_review_list
+SELECT listed.*, coalesce((SELECT label FROM git_size_results WHERE merge_request_id = listed.id AND status = 'completed'), '')::text AS size_label
+FROM git_request_review_list listed
 WHERE (sqlc.arg(project_filter)::bigint = 0 OR project_id = sqlc.arg(project_filter))
   AND (sqlc.arg(author_filter)::text = '' OR author_username ILIKE '%' || sqlc.arg(author_filter) || '%')
   AND (sqlc.arg(name_filter)::text = '' OR title ILIKE '%' || sqlc.arg(name_filter) || '%')

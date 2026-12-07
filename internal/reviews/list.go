@@ -81,11 +81,15 @@ func (s *Service) listRequests(c *gin.Context) {
 	items := make([]gin.H, 0, len(rows))
 	for _, row := range rows {
 		var latest gin.H
+		var size *string
+		if row.SizeLabel != "" {
+			size = &row.SizeLabel
+		}
 		if row.ReviewID != 0 {
 			latest = gin.H{"id": idString(row.ReviewID), "status": row.ReviewStatus}
 		}
 		items = append(items, gin.H{"id": idString(row.ID), "external_iid": idString(row.ExternalIid), "title": row.Title, "author_username": row.AuthorUsername,
-			"state": row.State, "project_id": idString(row.ProjectID), "project": row.Project, "size": nil, "latest_review": latest, "updated_at": row.ExternalUpdatedAt.Time.UTC()})
+			"state": row.State, "project_id": idString(row.ProjectID), "project": row.Project, "size": size, "latest_review": latest, "updated_at": row.ExternalUpdatedAt.Time.UTC()})
 	}
 	c.JSON(http.StatusOK, gin.H{"items": items, "page": page})
 }

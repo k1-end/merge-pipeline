@@ -28,10 +28,11 @@ import (
 	"github.com/k1-end/merge-pipeline/internal/queueui"
 	"github.com/k1-end/merge-pipeline/internal/repocache"
 	"github.com/k1-end/merge-pipeline/internal/reviews"
+	"github.com/k1-end/merge-pipeline/internal/sizelabels"
 	"github.com/k1-end/merge-pipeline/internal/staff"
 )
 
-const usage = "Usage: merge-pipeline <web|worker|migrate|queue-probe|staff create|sync [--stale]|reconcile [PROJECT_ID] [--dry-run]|replay --from UTC --through UTC|prune-webhooks|write-fence status/open/close>"
+const usage = "Usage: merge-pipeline <web|worker|migrate|queue-probe|staff create|sync [--stale]|reconcile [PROJECT_ID] [--dry-run]|replay --from UTC --through UTC|prune-webhooks|size-backfill [--force]|write-fence status/open/close>"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -59,6 +60,10 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 			return errors.New(usage)
 		}
 	case "staff", "sync", "reconcile", "replay":
+	case "size-backfill":
+		if len(args) > 2 || (len(args) == 2 && args[1] != "--force") {
+			return errors.New(usage)
+		}
 	case "write-fence":
 		if len(args) != 2 || (args[1] != "status" && args[1] != "open" && args[1] != "close") {
 			return errors.New(usage)
@@ -81,6 +86,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 	var aiProviders *ai.Service
 	var reviewService *reviews.Service
 	var repositoryCache *repocache.Service
+	var sizeLabels *sizelabels.Service
 	if command == "web" || command == "worker" || command == "reconcile" || command == "replay" {
 		box, err := secrets.New(os.Getenv("MERGE_PIPELINE_ENCRYPTION_KEY"))
 		if err != nil {
@@ -91,6 +97,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 			return err
 		}
 		catalog = gitcatalog.New(pool, box, transport)
+		sizeLabels = sizelabels.New(pool, catalog)
 		enqueuer, err := jobs.NewClient(pool, nil, logger)
 		if err != nil {
 			return err
@@ -156,6 +163,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 		reviewService.Register(api, client)
 		repositoryCache.Register(api, client)
 		gitSync.Register(api, client)
+		sizeLabels.Register(api, client)
 		gitSync.RegisterWebhooks(router, client)
 		logger.Info("starting HTTP server", "address", addr)
 		return web.Run(ctx, addr, router)
@@ -166,13 +174,25 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 		aiProviders.RegisterWorkers(workers)
 		reviewService.RegisterWorkers(workers)
 		repositoryCache.RegisterWorkers(workers)
+		sizeLabels.RegisterWorkers(workers)
 		client, err := jobs.NewClient(pool, workers, logger)
 		if err != nil {
 			return err
 		}
 		gitsync.RegisterSchedule(client)
 		reviews.RegisterSchedule(client)
+		sizelabels.RegisterSchedule(client)
 		return jobs.Run(ctx, client)
+	case "size-backfill":
+		client, err := jobs.NewClient(pool, nil, logger)
+		if err != nil {
+			return err
+		}
+		id, err := sizelabels.New(pool, nil).EnqueueBackfill(ctx, client, len(args) == 2)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(map[string]string{"job_id": strconv.FormatInt(id, 10)})
 	case "sync", "reconcile", "replay", "prune-webhooks":
 		return runSyncCommand(ctx, pool, gitSync, args, out, logger)
 	case "migrate":

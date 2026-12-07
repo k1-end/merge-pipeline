@@ -185,6 +185,18 @@ type GitRevisionChange struct {
 	Diff       string
 }
 
+type GitSizeResult struct {
+	MergeRequestID int64
+	RevisionID     int64
+	PolicyRevision int64
+	Status         string
+	Label          string
+	Additions      int64
+	Deletions      int64
+	ErrorMessage   pgtype.Text
+	LabeledAt      pgtype.Timestamptz
+}
+
 type GitSource struct {
 	ID                int64
 	Name              string
@@ -232,6 +244,16 @@ type Installation struct {
 	Namespace             pgtype.UUID
 	UpstreamWritesEnabled bool
 	UpstreamWriteEpoch    int64
+}
+
+type SizeLabelPolicy struct {
+	Singleton bool
+	Revision  int64
+	Enabled   bool
+	XsMax     int64
+	SMax      int64
+	MMax      int64
+	LMax      int64
 }
 
 type StaffLoginAttempt struct {

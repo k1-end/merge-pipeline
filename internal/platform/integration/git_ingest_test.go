@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -33,6 +34,7 @@ import (
 	"github.com/k1-end/merge-pipeline/internal/platform/web"
 	"github.com/k1-end/merge-pipeline/internal/repocache"
 	"github.com/k1-end/merge-pipeline/internal/reviews"
+	"github.com/k1-end/merge-pipeline/internal/sizelabels"
 	"github.com/k1-end/merge-pipeline/internal/staff"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
@@ -92,6 +94,8 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	base, head, start := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	var githubClosed, commentDeleted atomic.Bool
 	var stateWrites atomic.Int32
+	var labelWrites atomic.Int32
+	var newLabel, removedLabel atomic.Bool
 	var published atomic.Value
 	var publicationWrites atomic.Int32
 	var headMoved atomic.Bool
@@ -148,6 +152,34 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 			t.Error("fake Git provider did not receive expected authorization")
 		}
 		switch r.URL.Path {
+		case "/github/api/v3/repos/team/service/labels/size/S":
+			io.WriteString(w, `{"name":"size/S"}`)
+		case "/github/api/v3/repos/team/service/issues/9/labels":
+			if r.Method == http.MethodPost {
+				var payload struct{ Labels []string }
+				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || !slices.Equal(payload.Labels, []string{"size/S"}) {
+					t.Error("size write did not preserve unrelated labels")
+				}
+				labelWrites.Add(1)
+				newLabel.Store(true)
+				io.WriteString(w, `[]`)
+			} else {
+				names := []map[string]string{{"name": "keep"}}
+				if !removedLabel.Load() {
+					names = append(names, map[string]string{"name": "size/XL"})
+				}
+				if newLabel.Load() {
+					names = append(names, map[string]string{"name": "size/S"})
+				}
+				_ = json.NewEncoder(w).Encode(names)
+			}
+		case "/github/api/v3/repos/team/service/issues/9/labels/size/XL":
+			if r.Method != http.MethodDelete || !strings.HasSuffix(r.URL.EscapedPath(), "size%2FXL") {
+				t.Error("size label was not removed by exact name")
+			}
+			labelWrites.Add(1)
+			removedLabel.Store(true)
+			w.WriteHeader(http.StatusNoContent)
 		case "/github/api/v3/repos/team/service/pulls":
 			if r.URL.Query().Get("state") == "all" {
 				io.WriteString(w, `[{"number":11,"created_at":"2026-05-01T08:00:00Z","updated_at":"2026-05-01T11:00:00Z"},
@@ -175,7 +207,7 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 			if headMoved.Load() {
 				remoteHead = start
 			}
-			fmt.Fprintf(w, `{"id":789,"number":9,"title":"Validate configuration","body":"Adds a check.","state":%q,"changed_files":1,
+			fmt.Fprintf(w, `{"id":789,"number":9,"title":"Validate configuration","body":"Adds a check.","state":%q,"changed_files":1,"additions":15,"deletions":1,
 				"created_at":"2026-05-01T09:00:00Z","updated_at":"2026-05-01T09:30:00Z","user":{"login":"dev"},
 				"html_url":"https://github.example/team/service/pull/9","head":{"sha":%q,"ref":"config-check"},
 				"base":{"sha":%q,"ref":"main","repo":{"id":823}}}`, state, remoteHead, base)
@@ -252,6 +284,7 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	providerService := ai.New(pool, box, transport, 10)
 	reviewService := reviews.New(pool, providerService, catalog, reviews.PublicationIntent(queue))
 	repositoryCache := repocache.New(pool, catalog, t.TempDir())
+	sizes := sizelabels.New(pool, catalog)
 	var failIntent atomic.Bool
 	failIntent.Store(true)
 	gitSync := gitsync.New(pool, catalog, func(ctx context.Context, tx pgx.Tx, _ dbsql.GitProject, _ dbsql.GitMergeRequest, revision dbsql.GitRevision) error {
@@ -273,6 +306,7 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	providerService.Register(api, queue)
 	reviewService.Register(api, queue)
 	repositoryCache.Register(api, queue)
+	sizes.Register(api, queue)
 	gitSync.Register(api, queue)
 	gitSync.RegisterWebhooks(router, queue)
 	serve := func(method, path, body string, headers http.Header, cookies ...*http.Cookie) *httptest.ResponseRecorder {
@@ -366,10 +400,11 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	providerService.RegisterWorkers(workers)
 	reviewService.RegisterWorkers(workers)
 	repositoryCache.RegisterWorkers(workers)
+	sizes.RegisterWorkers(workers)
 	seen := make(chan int64, 4)
 	river.AddWorker(workers, fixtureRevisionWorker{seen: seen})
 	worker, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
-		Workers: workers, Queues: map[string]river.QueueConfig{jobs.DefaultQueue: {MaxWorkers: 1}},
+		Workers: workers, Queues: map[string]river.QueueConfig{jobs.DefaultQueue: {MaxWorkers: 1}, jobs.SizeQueue: {MaxWorkers: 1}},
 		RetryPolicy: holdFixtureRetry{},
 	})
 	if err != nil {
@@ -819,6 +854,48 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	if publicationWrites.Load() != 1 {
 		t.Fatal("publication wrote to a moved revision")
 	}
+	headMoved.Store(false)
+	blockAI.Store(true)
+	longReview, _ := reserve()
+	select {
+	case <-aiStarted:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := q.SetUpstreamWriteFence(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	const relabel = "/api/v1/size-labels/relabel"
+	assertJSONFields(t, check(serve("POST", relabel, "", staffHeaders, cookies...), http.StatusConflict), `"code":"upstream_writes_fenced"`)
+	if err := q.SetUpstreamWriteFence(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := worker.QueuePause(ctx, jobs.SizeQueue, nil); err != nil {
+		t.Fatal(err)
+	}
+	staleSize := queuePublication(relabel)
+	assertJSONFields(t, check(serve("PATCH", "/api/v1/size-labels", `{"xs_max":11}`, staffHeaders, cookies...), http.StatusOK), `"revision":"2"`)
+	if err := worker.QueueResume(ctx, jobs.SizeQueue, nil); err != nil {
+		t.Fatal(err)
+	}
+	var sizeBackfill int64
+	if err := pool.QueryRow(ctx, `SELECT max(id) FROM river_job WHERE kind='size_backfill'`).Scan(&sizeBackfill); err != nil {
+		t.Fatal(err)
+	}
+	waitReview(staleSize, rivertype.JobStateCompleted)
+	waitReview(sizeBackfill, rivertype.JobStateCompleted)
+	var labelID int64
+	if err := pool.QueryRow(ctx, `SELECT id FROM river_job WHERE kind='size_label' AND args->>'merge_request_id'=$1`, requestID).Scan(&labelID); err != nil {
+		t.Fatal(err)
+	}
+	waitReview(labelID, rivertype.JobStateCompleted)
+	count(`SELECT count(*) FROM river_job WHERE kind='size_label' AND args->>'policy_revision'='1'`, 0)
+	assertJSONFields(t, getDetail(9), `"size":"size/S"`)
+	if labelWrites.Load() != 2 || !removedLabel.Load() {
+		t.Fatal("size label was not replaced while the review was running")
+	}
+	check(serve("POST", fmt.Sprintf("/api/v1/jobs/%d/cancel", longReview), "", staffHeaders, cookies...), http.StatusOK)
+	waitReview(longReview, rivertype.JobStateCancelled)
 }
 
 func mustJSON(value string) []byte {

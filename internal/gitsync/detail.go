@@ -83,12 +83,21 @@ func (s *Service) detail(c *gin.Context) {
 	for _, row := range reviewRows {
 		reviews = append(reviews, gin.H{"id": strconv.FormatInt(row.ID, 10), "provider": row.ProviderName, "status": row.Status, "created_at": row.CreatedAt.Time.UTC()})
 	}
+	var size *string
+	result, err := s.queries.GetSizeResult(ctx, mr.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		web.Fail(c, http.StatusServiceUnavailable, "sync_unavailable", "Merge request size is unavailable.")
+		return
+	}
+	if result.Status == "completed" {
+		size = &result.Label
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"id": strconv.FormatInt(mr.ID, 10), "external_iid": strconv.FormatInt(mr.ExternalIid, 10),
 		"project_id": strconv.FormatInt(mr.ProjectID, 10), "project": row.ProjectName, "title": mr.Title,
 		"description": mr.Description, "author_username": mr.AuthorUsername, "state": mr.State,
 		"source_branch": mr.SourceBranch, "target_branch": mr.TargetBranch, "web_url": mr.WebUrl,
-		"updated_at": mr.ExternalUpdatedAt.Time.UTC(), "size": nil, "discussion_error": mr.DiscussionError,
+		"updated_at": mr.ExternalUpdatedAt.Time.UTC(), "size": size, "discussion_error": mr.DiscussionError,
 		"changes": changes, "reviews": reviews, "discussions": discussions,
 	})
 }

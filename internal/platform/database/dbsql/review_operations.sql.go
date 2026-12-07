@@ -251,7 +251,8 @@ func (q *Queries) ListReviewBatchCandidates(ctx context.Context, arg ListReviewB
 }
 
 const listReviewRequests = `-- name: ListReviewRequests :many
-SELECT id, external_iid, title, author_username, state, project_id, project, external_updated_at, opened_at, review_id, review_status FROM git_request_review_list
+SELECT listed.id, listed.external_iid, listed.title, listed.author_username, listed.state, listed.project_id, listed.project, listed.external_updated_at, listed.opened_at, listed.review_id, listed.review_status, coalesce((SELECT label FROM git_size_results WHERE merge_request_id = listed.id AND status = 'completed'), '')::text AS size_label
+FROM git_request_review_list listed
 WHERE ($3::bigint = 0 OR project_id = $3)
   AND ($4::text = '' OR author_username ILIKE '%' || $4 || '%')
   AND ($5::text = '' OR title ILIKE '%' || $5 || '%')
@@ -270,7 +271,22 @@ type ListReviewRequestsParams struct {
 	ReviewFilter  string
 }
 
-func (q *Queries) ListReviewRequests(ctx context.Context, arg ListReviewRequestsParams) ([]GitRequestReviewList, error) {
+type ListReviewRequestsRow struct {
+	ID                int64
+	ExternalIid       int64
+	Title             string
+	AuthorUsername    string
+	State             string
+	ProjectID         int64
+	Project           string
+	ExternalUpdatedAt pgtype.Timestamptz
+	OpenedAt          pgtype.Timestamptz
+	ReviewID          int64
+	ReviewStatus      string
+	SizeLabel         string
+}
+
+func (q *Queries) ListReviewRequests(ctx context.Context, arg ListReviewRequestsParams) ([]ListReviewRequestsRow, error) {
 	rows, err := q.db.Query(ctx, listReviewRequests,
 		arg.Limit,
 		arg.Offset,
@@ -284,9 +300,9 @@ func (q *Queries) ListReviewRequests(ctx context.Context, arg ListReviewRequests
 		return nil, err
 	}
 	defer rows.Close()
-	var items []GitRequestReviewList
+	var items []ListReviewRequestsRow
 	for rows.Next() {
-		var i GitRequestReviewList
+		var i ListReviewRequestsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.ExternalIid,
@@ -299,6 +315,7 @@ func (q *Queries) ListReviewRequests(ctx context.Context, arg ListReviewRequests
 			&i.OpenedAt,
 			&i.ReviewID,
 			&i.ReviewStatus,
+			&i.SizeLabel,
 		); err != nil {
 			return nil, err
 		}

@@ -23,8 +23,9 @@ const (
 // Failure messages are suitable for logs and job metadata. They never include
 // a response body, request URL, or a lower-level HTTP error.
 type Failure struct {
-	Message   string
-	Retryable bool
+	Message    string
+	Retryable  bool
+	StatusCode int
 }
 
 func (e *Failure) Error() string { return e.Message }
@@ -144,6 +145,10 @@ func (c *Client) get(ctx context.Context, relativePath string, query url.Values,
 type WriteGuard func(context.Context, func() error) error
 
 func (c *Client) request(ctx context.Context, method, relativePath string, query url.Values, payload, out any, guard WriteGuard) error {
+	return c.requestSegment(ctx, method, relativePath, "", query, payload, out, guard)
+}
+
+func (c *Client) requestSegment(ctx context.Context, method, relativePath, segment string, query url.Values, payload, out any, guard WriteGuard) error {
 	// Only internal, relative provider routes are accepted. Pagination never
 	// follows a provider-controlled link or changes the authorized destination.
 	if !basePath.MatchString("/"+relativePath) || relativePath == "" ||
@@ -152,6 +157,13 @@ func (c *Client) request(ctx context.Context, method, relativePath string, query
 	}
 	destination := *c.base
 	destination.Path += "/" + relativePath
+	if segment != "" {
+		if segment == "." || segment == ".." || !ValidText(segment, 255) {
+			return &Failure{Message: "Invalid Git API path segment."}
+		}
+		destination.RawPath = destination.EscapedPath() + "/" + url.PathEscape(segment)
+		destination.Path += "/" + segment
+	}
 	destination.RawQuery = query.Encode()
 	var input io.Reader
 	if payload != nil {
@@ -190,7 +202,8 @@ func (c *Client) send(req *http.Request, out any) error {
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return &Failure{
-			Message: fmt.Sprintf("Git host returned HTTP %d.", resp.StatusCode),
+			Message:    fmt.Sprintf("Git host returned HTTP %d.", resp.StatusCode),
+			StatusCode: resp.StatusCode,
 			Retryable: resp.StatusCode == 408 || resp.StatusCode == 429 || resp.StatusCode >= 500 ||
 				(resp.StatusCode == 403 && resp.Header.Get("X-RateLimit-Remaining") == "0"),
 		}

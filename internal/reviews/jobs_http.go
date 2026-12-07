@@ -13,6 +13,7 @@ import (
 	"github.com/k1-end/merge-pipeline/internal/platform/database/dbsql"
 	"github.com/k1-end/merge-pipeline/internal/platform/web"
 	"github.com/k1-end/merge-pipeline/internal/repocache"
+	"github.com/k1-end/merge-pipeline/internal/sizelabels"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 )
@@ -28,7 +29,7 @@ type jobView struct {
 	Cancellable bool    `json:"cancellable"`
 }
 
-var applicationKinds = []string{"review", "review_batch", "git_ingest_webhook", "git_discover_projects", "git_sync_project", "git_sync_all", ai.ConnectionJobKind, repocache.JobKind, gitsync.StateJobKind, publicationJobKind}
+var applicationKinds = []string{"review", "review_batch", "git_ingest_webhook", "git_discover_projects", "git_sync_project", "git_sync_all", ai.ConnectionJobKind, repocache.JobKind, gitsync.StateJobKind, publicationJobKind, sizelabels.BackfillKind, sizelabels.LabelKind}
 
 const jobQuery = `SELECT j.id, j.kind, j.queue, j.state, j.attempt, j.max_attempts, r.id, coalesce(r.status, '')
 FROM river_job j LEFT JOIN git_reviews r ON r.job_id = j.id WHERE j.kind = ANY($1::text[])`
