@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -32,7 +33,7 @@ import (
 	"github.com/k1-end/merge-pipeline/internal/staff"
 )
 
-const usage = "Usage: merge-pipeline <web|worker|migrate|queue-probe|staff create|sync [--stale]|reconcile [PROJECT_ID] [--dry-run]|replay --from UTC --through UTC|prune-webhooks|size-backfill [--force]|write-fence status/open/close>"
+const usage = "Usage: merge-pipeline <web|worker|migrate|queue-probe|queue status/pause/resume QUEUE|staff create|sync [--stale]|reconcile [PROJECT_ID] [--dry-run]|replay --from UTC --through UTC|prune-webhooks|size-backfill [--force]|write-fence status/open/close>"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -60,6 +61,11 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 			return errors.New(usage)
 		}
 	case "staff", "sync", "reconcile", "replay":
+	case "queue":
+		if len(args) != 3 || (args[1] != "status" && args[1] != "pause" && args[1] != "resume") ||
+			(args[2] != jobs.DefaultQueue && args[2] != jobs.SizeQueue) {
+			return errors.New(usage)
+		}
 	case "size-backfill":
 		if len(args) > 2 || (len(args) == 2 && args[1] != "--force") {
 			return errors.New(usage)
@@ -155,6 +161,15 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 			return fmt.Errorf("configure River UI: %w", err)
 		}
 		router := web.NewRouter(database.Readiness(pool))
+		if raw := os.Getenv("MERGE_PIPELINE_TRUSTED_PROXIES"); raw != "" {
+			proxies := strings.Split(raw, ",")
+			for i := range proxies {
+				proxies[i] = strings.TrimSpace(proxies[i])
+			}
+			if err := router.SetTrustedProxies(proxies); err != nil {
+				return errors.New("MERGE_PIPELINE_TRUSTED_PROXIES must contain explicit IP addresses or CIDRs")
+			}
+		}
 		auth := staff.New(pool, secureCookies, logger)
 		queueui.Mount(router, auth, ui)
 		api := auth.Register(router)
@@ -228,6 +243,8 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 		}{JobIDs: ids})
 	case "staff":
 		return runStaff(ctx, staff.New(pool, true, logger), args[1:], in, out)
+	case "queue":
+		return runQueueCommand(ctx, pool, args[1:], out, logger)
 	case "write-fence":
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()

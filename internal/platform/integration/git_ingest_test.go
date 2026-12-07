@@ -92,7 +92,7 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	}
 	const apiToken, hookSecret, aiKey = "fixture-api-token", "fixture-hook-secret", "fixture-ai-key"
 	base, head, start := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
-	var githubClosed, commentDeleted atomic.Bool
+	var githubClosed, commentDeleted, gapCommentCreated atomic.Bool
 	var stateWrites atomic.Int32
 	var labelWrites atomic.Int32
 	var newLabel, removedLabel atomic.Bool
@@ -228,6 +228,12 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 			} else {
 				io.WriteString(w, `[{"id":42,"user":{"login":"reviewer"},"body":"Check this value."}]`)
 			}
+		case "/github/api/v3/repos/team/service/issues/10/comments":
+			if gapCommentCreated.Load() {
+				io.WriteString(w, `[{"id":43,"user":{"login":"reviewer"},"body":"Discussion changed during handoff."}]`)
+			} else {
+				io.WriteString(w, `[]`)
+			}
 		case "/github/api/v3/repos/team/service/pulls/9/comments":
 			if r.Method == http.MethodPost {
 				var comment struct {
@@ -247,7 +253,7 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 				io.WriteString(w, `[]`)
 			}
 		case "/github/api/v3/repos/team/service/pulls/9/reviews",
-			"/github/api/v3/repos/team/service/pulls/10/files", "/github/api/v3/repos/team/service/pulls/10/comments", "/github/api/v3/repos/team/service/pulls/10/reviews", "/github/api/v3/repos/team/service/issues/10/comments",
+			"/github/api/v3/repos/team/service/pulls/10/files", "/github/api/v3/repos/team/service/pulls/10/comments", "/github/api/v3/repos/team/service/pulls/10/reviews",
 			"/github/api/v3/repos/team/service/pulls/12/files", "/github/api/v3/repos/team/service/pulls/12/comments", "/github/api/v3/repos/team/service/pulls/12/reviews", "/github/api/v3/repos/team/service/issues/12/comments",
 			"/self-managed/api/v4/projects/761/merge_requests/27/discussions", "/self-managed/api/v4/projects/761/merge_requests":
 			io.WriteString(w, `[]`)
@@ -545,6 +551,19 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	assertJSONFields(t, getDetail(10), `"state":"closed"`)
 	count("SELECT count(*) FROM git_merge_requests WHERE external_iid = 11", 0)
 	assertJSONFields(t, check(serve("GET", "/api/v1/sync-logs", "", staffHeaders, cookies...), http.StatusOK), `"operation":"replay"`, `"status":"completed"`)
+	// A discussion-only change can arrive after all-state replay picked up the
+	// closed request. Redelivery must update it while the write fence is closed.
+	gapCommentCreated.Store(true)
+	gapEvent := `{"repository":{"id":823},"issue":{"number":10,"pull_request":{}}}`
+	gapHeaders := ghSign(gapEvent, "handoff-discussion")
+	gapHeaders.Set("X-GitHub-Event", "issue_comment")
+	gapJob := jsonString(t, check(serve("POST", github, gapEvent, gapHeaders), http.StatusAccepted), "job_id")
+	waitIngest(gapJob, rivertype.JobStateCompleted)
+	assertJSONFields(t, getDetail(10), `"state":"closed"`, `"body":"Discussion changed during handoff."`)
+	count("SELECT count(*) FROM git_webhook_deliveries WHERE dedup_key = 'id:handoff-discussion'", 1)
+	if stateWrites.Load() != 0 || publicationWrites.Load() != 0 || labelWrites.Load() != 0 {
+		t.Fatal("handoff replay and redelivery must not write upstream")
+	}
 	schedule, err := worker.Insert(ctx, fixtureGitSchedule{}, nil)
 	if err != nil {
 		t.Fatal(err)

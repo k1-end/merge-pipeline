@@ -46,7 +46,7 @@ func (q *Queries) LockUpstreamWriteFence(ctx context.Context) (LockUpstreamWrite
 }
 
 const ready = `-- name: Ready :one
-SELECT EXISTS (SELECT 1 FROM installation WHERE singleton)
+SELECT EXISTS (SELECT upstream_write_epoch FROM installation WHERE singleton)
     AND to_regclass('app_user') IS NOT NULL
     AND to_regclass('staff_session') IS NOT NULL
     AND to_regclass('staff_login_attempt') IS NOT NULL
@@ -66,6 +66,8 @@ SELECT EXISTS (SELECT 1 FROM installation WHERE singleton)
     AND to_regclass('git_review_batches') IS NOT NULL
     AND to_regclass('git_request_review_list') IS NOT NULL
     AND to_regclass('ai_provider_tests') IS NOT NULL
+    AND to_regclass('size_label_policy') IS NOT NULL
+    AND to_regclass('git_size_results') IS NOT NULL
     AND to_regclass('river_job') IS NOT NULL
     AND to_regclass('river_queue') IS NOT NULL AS ready
 `

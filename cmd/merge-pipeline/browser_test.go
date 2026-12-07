@@ -55,18 +55,32 @@ func TestDashboardBrowser(t *testing.T) {
 	}
 
 	modelCalled := make(chan struct{}, 1)
+	modelCancelled := make(chan struct{}, 1)
+	stopModel := make(chan struct{})
 	model := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer browser-only-ai-key" {
 			http.Error(w, "unexpected fixture request", http.StatusBadRequest)
+			return
+		}
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			t.Error("read fixture model request:", err)
 			return
 		}
 		select {
 		case modelCalled <- struct{}{}:
 		default:
 		}
-		<-r.Context().Done()
+		select {
+		case <-r.Context().Done():
+			select {
+			case modelCancelled <- struct{}{}:
+			default:
+			}
+		case <-stopModel:
+		}
 	}))
 	defer model.Close()
+	defer close(stopModel)
 	tmp := t.TempDir()
 	ca := filepath.Join(tmp, "model-ca.pem")
 	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: model.Certificate().Raw}), 0600); err != nil {
@@ -137,6 +151,11 @@ ready:
 	case <-modelCalled:
 	default:
 		t.Fatal("worker did not contact the fixture model")
+	}
+	select {
+	case <-modelCancelled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelling the review did not close the model request")
 	}
 }
 

@@ -29,7 +29,50 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
       - run: go vet ./...
       - run: go test -race ./...
       - run: go test -race -tags=integration ./...
-      - run: docker compose -f compose.go.yaml config --quiet
+      - run: npm ci
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+      - run: npx playwright install --with-deps chromium
+        working-directory: web
+      - run: npm run test:e2e
+        working-directory: web
+
+  compose-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COMPOSE_FILE: compose.go.yaml
+      COMPOSE_PROJECT_NAME: merge-pipeline-go-ci
+      MERGE_PIPELINE_GO_DB_PASSWORD: compose-smoke-only
+      MERGE_PIPELINE_ENCRYPTION_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d --build
+      - name: Check packaged web and worker
+        run: |
+          curl --retry 5 --retry-connrefused --max-time 5 -fsS http://127.0.0.1:8080/health/live
+          curl --retry 5 --max-time 5 -fsS http://127.0.0.1:8080/health/ready
+          curl -fsS http://127.0.0.1:8080/dashboard/merge-requests | grep -F '/assets/'
+          test "$(docker compose exec -T worker stat -c '%u:%g %a' /home/merge-pipeline/repository-cache)" = '10001:10001 700'
+          docker compose exec -T worker opencode --version
+          docker compose exec -T worker merge-pipeline queue-probe
+          for attempt in {1..20}; do
+            completed=$(docker compose exec -T db psql -XAt -U merge_pipeline_go -d merge_pipeline_go \
+              -c "SELECT count(DISTINCT queue) FROM river_job WHERE kind = 'queue_probe' AND state = 'completed'")
+            if [ "$completed" = 2 ]; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - if: failure()
+        run: docker compose logs --no-color
+      - if: always()
+        run: docker compose down --volumes
