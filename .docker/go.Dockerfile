@@ -22,7 +22,7 @@ USER 10001:10001
 CMD ["web"]
 
 FROM runtime AS worker
-ARG OPENCODE_VERSION=2.3.0
+ARG OPENCODE_VERSION=2.4.5
 ARG GO_DEBIAN_MIRROR=https://deb.debian.org
 RUN sed -i "s|http://deb.debian.org|${GO_DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
     && apt-get -o Acquire::https::CaInfo=/etc/ssl/certs/ca-certificates.crt -o Acquire::https::Timeout=30 update --error-on=any \

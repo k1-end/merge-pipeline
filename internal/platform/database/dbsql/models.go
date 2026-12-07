@@ -9,21 +9,24 @@ import (
 )
 
 type AiProvider struct {
-	ID                   int64
-	Name                 string
-	ProviderType         string
-	ApiBaseUrl           string
-	ApiKey               []byte
-	ModelName            string
-	MaxTokensPerRequest  int32
-	Temperature          float64
-	InputCostPerMillion  float64
-	OutputCostPerMillion float64
-	SystemPrompt         string
-	ReviewPromptTemplate string
-	IsActive             bool
-	IsDefault            bool
-	ConfigVersion        int64
+	ID                      int64
+	Name                    string
+	ProviderType            string
+	ApiBaseUrl              string
+	ApiKey                  []byte
+	ModelName               string
+	MaxTokensPerRequest     int32
+	Temperature             float64
+	InputCostPerMillion     float64
+	OutputCostPerMillion    float64
+	SystemPrompt            string
+	ReviewPromptTemplate    string
+	IsActive                bool
+	IsDefault               bool
+	ConfigVersion           int64
+	OpencodeTransport       string
+	OpencodeReasoningEffort string
+	OpencodeHeaders         []byte
 }
 
 type AiProviderTest struct {

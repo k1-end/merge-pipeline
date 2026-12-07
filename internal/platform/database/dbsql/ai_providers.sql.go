@@ -22,23 +22,26 @@ func (q *Queries) CountAIProviders(ctx context.Context, activeOnly bool) (int64,
 
 const createAIProvider = `-- name: CreateAIProvider :one
 INSERT INTO ai_providers (name, provider_type, api_base_url, model_name, max_tokens_per_request, temperature,
-    input_cost_per_million, output_cost_per_million, system_prompt, review_prompt_template, is_active, is_default)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id, name, provider_type, api_base_url, api_key, model_name, max_tokens_per_request, temperature, input_cost_per_million, output_cost_per_million, system_prompt, review_prompt_template, is_active, is_default, config_version
+    input_cost_per_million, output_cost_per_million, system_prompt, review_prompt_template, is_active, is_default,
+    opencode_transport, opencode_reasoning_effort)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id, name, provider_type, api_base_url, api_key, model_name, max_tokens_per_request, temperature, input_cost_per_million, output_cost_per_million, system_prompt, review_prompt_template, is_active, is_default, config_version, opencode_transport, opencode_reasoning_effort, opencode_headers
 `
 
 type CreateAIProviderParams struct {
-	Name                 string
-	ProviderType         string
-	ApiBaseUrl           string
-	ModelName            string
-	MaxTokensPerRequest  int32
-	Temperature          float64
-	InputCostPerMillion  float64
-	OutputCostPerMillion float64
-	SystemPrompt         string
-	ReviewPromptTemplate string
-	IsActive             bool
-	IsDefault            bool
+	Name                    string
+	ProviderType            string
+	ApiBaseUrl              string
+	ModelName               string
+	MaxTokensPerRequest     int32
+	Temperature             float64
+	InputCostPerMillion     float64
+	OutputCostPerMillion    float64
+	SystemPrompt            string
+	ReviewPromptTemplate    string
+	IsActive                bool
+	IsDefault               bool
+	OpencodeTransport       string
+	OpencodeReasoningEffort string
 }
 
 func (q *Queries) CreateAIProvider(ctx context.Context, arg CreateAIProviderParams) (AiProvider, error) {
@@ -55,6 +58,8 @@ func (q *Queries) CreateAIProvider(ctx context.Context, arg CreateAIProviderPara
 		arg.ReviewPromptTemplate,
 		arg.IsActive,
 		arg.IsDefault,
+		arg.OpencodeTransport,
+		arg.OpencodeReasoningEffort,
 	)
 	var i AiProvider
 	err := row.Scan(
@@ -73,6 +78,9 @@ func (q *Queries) CreateAIProvider(ctx context.Context, arg CreateAIProviderPara
 		&i.IsActive,
 		&i.IsDefault,
 		&i.ConfigVersion,
+		&i.OpencodeTransport,
+		&i.OpencodeReasoningEffort,
+		&i.OpencodeHeaders,
 	)
 	return i, err
 }
@@ -80,25 +88,29 @@ func (q *Queries) CreateAIProvider(ctx context.Context, arg CreateAIProviderPara
 const editAIProvider = `-- name: EditAIProvider :one
 UPDATE ai_providers SET name=$2, provider_type=$3, api_base_url=$4, model_name=$5, max_tokens_per_request=$6,
     temperature=$7, input_cost_per_million=$8, output_cost_per_million=$9, system_prompt=$10, review_prompt_template=$11,
-    is_active=$12, is_default=$13, api_key=$14, config_version=config_version+1
-WHERE id=$1 RETURNING id, name, provider_type, api_base_url, api_key, model_name, max_tokens_per_request, temperature, input_cost_per_million, output_cost_per_million, system_prompt, review_prompt_template, is_active, is_default, config_version
+    is_active=$12, is_default=$13, api_key=$14, opencode_transport=$15, opencode_reasoning_effort=$16,
+    opencode_headers=$17, config_version=config_version+1
+WHERE id=$1 RETURNING id, name, provider_type, api_base_url, api_key, model_name, max_tokens_per_request, temperature, input_cost_per_million, output_cost_per_million, system_prompt, review_prompt_template, is_active, is_default, config_version, opencode_transport, opencode_reasoning_effort, opencode_headers
 `
 
 type EditAIProviderParams struct {
-	ID                   int64
-	Name                 string
-	ProviderType         string
-	ApiBaseUrl           string
-	ModelName            string
-	MaxTokensPerRequest  int32
-	Temperature          float64
-	InputCostPerMillion  float64
-	OutputCostPerMillion float64
-	SystemPrompt         string
-	ReviewPromptTemplate string
-	IsActive             bool
-	IsDefault            bool
-	ApiKey               []byte
+	ID                      int64
+	Name                    string
+	ProviderType            string
+	ApiBaseUrl              string
+	ModelName               string
+	MaxTokensPerRequest     int32
+	Temperature             float64
+	InputCostPerMillion     float64
+	OutputCostPerMillion    float64
+	SystemPrompt            string
+	ReviewPromptTemplate    string
+	IsActive                bool
+	IsDefault               bool
+	ApiKey                  []byte
+	OpencodeTransport       string
+	OpencodeReasoningEffort string
+	OpencodeHeaders         []byte
 }
 
 func (q *Queries) EditAIProvider(ctx context.Context, arg EditAIProviderParams) (AiProvider, error) {
@@ -117,6 +129,9 @@ func (q *Queries) EditAIProvider(ctx context.Context, arg EditAIProviderParams) 
 		arg.IsActive,
 		arg.IsDefault,
 		arg.ApiKey,
+		arg.OpencodeTransport,
+		arg.OpencodeReasoningEffort,
+		arg.OpencodeHeaders,
 	)
 	var i AiProvider
 	err := row.Scan(
@@ -135,12 +150,15 @@ func (q *Queries) EditAIProvider(ctx context.Context, arg EditAIProviderParams) 
 		&i.IsActive,
 		&i.IsDefault,
 		&i.ConfigVersion,
+		&i.OpencodeTransport,
+		&i.OpencodeReasoningEffort,
+		&i.OpencodeHeaders,
 	)
 	return i, err
 }
 
 const getAIProvider = `-- name: GetAIProvider :one
-SELECT id, name, provider_type, api_base_url, api_key, model_name, max_tokens_per_request, temperature, input_cost_per_million, output_cost_per_million, system_prompt, review_prompt_template, is_active, is_default, config_version FROM ai_providers WHERE id = $1
+SELECT id, name, provider_type, api_base_url, api_key, model_name, max_tokens_per_request, temperature, input_cost_per_million, output_cost_per_million, system_prompt, review_prompt_template, is_active, is_default, config_version, opencode_transport, opencode_reasoning_effort, opencode_headers FROM ai_providers WHERE id = $1
 `
 
 func (q *Queries) GetAIProvider(ctx context.Context, id int64) (AiProvider, error) {
@@ -162,12 +180,15 @@ func (q *Queries) GetAIProvider(ctx context.Context, id int64) (AiProvider, erro
 		&i.IsActive,
 		&i.IsDefault,
 		&i.ConfigVersion,
+		&i.OpencodeTransport,
+		&i.OpencodeReasoningEffort,
+		&i.OpencodeHeaders,
 	)
 	return i, err
 }
 
 const getDefaultAIProvider = `-- name: GetDefaultAIProvider :one
-SELECT id, name, provider_type, api_base_url, api_key, model_name, max_tokens_per_request, temperature, input_cost_per_million, output_cost_per_million, system_prompt, review_prompt_template, is_active, is_default, config_version FROM ai_providers WHERE is_default AND is_active
+SELECT id, name, provider_type, api_base_url, api_key, model_name, max_tokens_per_request, temperature, input_cost_per_million, output_cost_per_million, system_prompt, review_prompt_template, is_active, is_default, config_version, opencode_transport, opencode_reasoning_effort, opencode_headers FROM ai_providers WHERE is_default AND is_active
 `
 
 func (q *Queries) GetDefaultAIProvider(ctx context.Context) (AiProvider, error) {
@@ -189,6 +210,9 @@ func (q *Queries) GetDefaultAIProvider(ctx context.Context) (AiProvider, error) 
 		&i.IsActive,
 		&i.IsDefault,
 		&i.ConfigVersion,
+		&i.OpencodeTransport,
+		&i.OpencodeReasoningEffort,
+		&i.OpencodeHeaders,
 	)
 	return i, err
 }
@@ -260,15 +284,16 @@ func (q *Queries) ReleaseDefaultAIProvider(ctx context.Context, id int64) error 
 }
 
 const setAIProviderKey = `-- name: SetAIProviderKey :exec
-UPDATE ai_providers SET api_key = $2 WHERE id = $1
+UPDATE ai_providers SET api_key = $2, opencode_headers = $3 WHERE id = $1
 `
 
 type SetAIProviderKeyParams struct {
-	ID     int64
-	ApiKey []byte
+	ID              int64
+	ApiKey          []byte
+	OpencodeHeaders []byte
 }
 
 func (q *Queries) SetAIProviderKey(ctx context.Context, arg SetAIProviderKeyParams) error {
-	_, err := q.db.Exec(ctx, setAIProviderKey, arg.ID, arg.ApiKey)
+	_, err := q.db.Exec(ctx, setAIProviderKey, arg.ID, arg.ApiKey, arg.OpencodeHeaders)
 	return err
 }

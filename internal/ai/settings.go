@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -24,6 +25,7 @@ type Service struct {
 	box       *secrets.Box
 	transport *gitremote.Transport
 	budget    float64
+	openCode  openCodeOptions
 }
 
 func New(pool *pgxpool.Pool, box *secrets.Box, transport *gitremote.Transport, budget float64) *Service {
@@ -40,19 +42,23 @@ func (s *Service) Register(api *gin.RouterGroup, queue *river.Client[pgx.Tx]) {
 }
 
 type settingsInput struct {
-	Name        *string  `json:"name"`
-	Type        *string  `json:"provider_type"`
-	Base        *string  `json:"api_base_url"`
-	Key         *string  `json:"api_key"`
-	Model       *string  `json:"model_name"`
-	MaxTokens   *int32   `json:"max_tokens_per_request"`
-	Temperature *float64 `json:"temperature"`
-	InputCost   *float64 `json:"input_cost_per_million"`
-	OutputCost  *float64 `json:"output_cost_per_million"`
-	System      *string  `json:"system_prompt"`
-	Prompt      *string  `json:"review_prompt_template"`
-	Active      *bool    `json:"is_active"`
-	Default     *bool    `json:"is_default"`
+	Name         *string  `json:"name"`
+	Type         *string  `json:"provider_type"`
+	Base         *string  `json:"api_base_url"`
+	Key          *string  `json:"api_key"`
+	Model        *string  `json:"model_name"`
+	MaxTokens    *int32   `json:"max_tokens_per_request"`
+	Temperature  *float64 `json:"temperature"`
+	InputCost    *float64 `json:"input_cost_per_million"`
+	OutputCost   *float64 `json:"output_cost_per_million"`
+	System       *string  `json:"system_prompt"`
+	Prompt       *string  `json:"review_prompt_template"`
+	Active       *bool    `json:"is_active"`
+	Default      *bool    `json:"is_default"`
+	Transport    *string  `json:"opencode_transport"`
+	Effort       *string  `json:"opencode_reasoning_effort"`
+	Headers      *string  `json:"opencode_headers"`
+	ClearHeaders bool     `json:"opencode_clear_headers"`
 }
 
 type fieldErrors map[string]string
@@ -65,8 +71,8 @@ func assign[T any](target *T, value *T) {
 	}
 }
 
-func (input settingsInput) apply(row dbsql.AiProvider) (dbsql.AiProvider, error) {
-	previousType := row.ProviderType
+func (s *Service) apply(row dbsql.AiProvider, input settingsInput) (dbsql.AiProvider, error) {
+	previous := row
 	assign(&row.Name, input.Name)
 	assign(&row.ProviderType, input.Type)
 	assign(&row.ApiBaseUrl, input.Base)
@@ -88,7 +94,7 @@ func (input settingsInput) apply(row dbsql.AiProvider) (dbsql.AiProvider, error)
 	if !gitremote.ValidText(row.ModelName, 255) {
 		fields["model_name"] = "Enter a model name of up to 255 characters."
 	}
-	if row.ProviderType != previousType && input.Base == nil {
+	if row.ProviderType != previous.ProviderType && input.Base == nil {
 		row.ApiBaseUrl = ""
 	}
 	if strings.TrimSpace(row.ApiBaseUrl) == "" {
@@ -97,20 +103,21 @@ func (input settingsInput) apply(row dbsql.AiProvider) (dbsql.AiProvider, error)
 			row.ApiBaseUrl = "https://api.openai.com/v1"
 		case "anthropic":
 			row.ApiBaseUrl = "https://api.anthropic.com/v1"
-		default:
-			fields["api_base_url"] = "Configure the HTTPS endpoint for this provider."
 		}
 	}
 	switch row.ProviderType {
-	case "anthropic", "openai", "ollama", "vllm", "custom":
+	case "anthropic", "openai", "opencode", "ollama", "vllm", "custom":
 	default:
 		fields["provider_type"] = "Choose a supported AI provider type."
 	}
-	if base, err := gitremote.Endpoint(row.ApiBaseUrl); err != nil {
-		fields["api_base_url"] = "Enter an HTTPS API base with no credentials, query, or fragment."
-	} else {
-		row.ApiBaseUrl = base.String()
+	if row.ProviderType != "opencode" {
+		if base, err := gitremote.Endpoint(row.ApiBaseUrl); err != nil {
+			fields["api_base_url"] = "Enter an HTTPS API base with no credentials, query, or fragment."
+		} else {
+			row.ApiBaseUrl = base.String()
+		}
 	}
+	s.applyOpenCode(&row, previous, input, fields)
 	if row.MaxTokensPerRequest < 1 || row.MaxTokensPerRequest > 1000000 {
 		fields["max_tokens_per_request"] = "Enter a token limit between 1 and 1000000."
 	}
@@ -144,7 +151,43 @@ func (input settingsInput) apply(row dbsql.AiProvider) (dbsql.AiProvider, error)
 }
 
 func keyBinding(row dbsql.AiProvider) string {
+	if row.ProviderType == "opencode" {
+		return "ai-provider:" + strconv.FormatInt(row.ID, 10) + ":opencode:" + row.OpencodeTransport + ":" + row.ApiBaseUrl + ":api_key"
+	}
 	return "ai-provider:" + strconv.FormatInt(row.ID, 10) + ":" + row.ProviderType + ":" + row.ApiBaseUrl + ":api_key"
+}
+
+func (s *Service) sealCredentials(row *dbsql.AiProvider, input settingsInput) error {
+	if row.ProviderType == "opencode" && row.OpencodeTransport == "" {
+		return nil
+	}
+	if input.Key != nil {
+		row.ApiKey = s.box.Seal(*input.Key, keyBinding(*row))
+	}
+	if row.OpencodeTransport != "" {
+		if input.ClearHeaders {
+			row.OpencodeHeaders = nil
+		} else if input.Headers != nil && strings.TrimSpace(*input.Headers) != "" {
+			var raw map[string]string
+			if err := json.Unmarshal([]byte(*input.Headers), &raw); err != nil {
+				return err
+			}
+			headers, err := validateHeaders(raw)
+			if err != nil {
+				return err
+			}
+			if len(headers) == 0 {
+				row.OpencodeHeaders = nil
+				return nil
+			}
+			data, err := json.Marshal(headers)
+			if err != nil {
+				return err
+			}
+			row.OpencodeHeaders = s.box.Seal(string(data), keyBinding(*row)+":headers")
+		}
+	}
+	return nil
 }
 
 func (s *Service) store(ctx context.Context, id int64, input settingsInput) (dbsql.AiProvider, error) {
@@ -162,7 +205,7 @@ func (s *Service) store(ctx context.Context, id int64, input settingsInput) (dbs
 				return err
 			}
 		}
-		next, err := input.apply(row)
+		next, err := s.apply(row, input)
 		if err != nil {
 			return err
 		}
@@ -174,23 +217,30 @@ func (s *Service) store(ctx context.Context, id int64, input settingsInput) (dbs
 		if id == 0 {
 			stored, err = q.CreateAIProvider(ctx, dbsql.CreateAIProviderParams{Name: next.Name, ProviderType: next.ProviderType, ApiBaseUrl: next.ApiBaseUrl,
 				ModelName: next.ModelName, MaxTokensPerRequest: next.MaxTokensPerRequest, Temperature: next.Temperature, InputCostPerMillion: next.InputCostPerMillion,
-				OutputCostPerMillion: next.OutputCostPerMillion, SystemPrompt: next.SystemPrompt, ReviewPromptTemplate: next.ReviewPromptTemplate, IsActive: next.IsActive, IsDefault: next.IsDefault})
-			if err != nil || input.Key == nil || *input.Key == "" {
+				OutputCostPerMillion: next.OutputCostPerMillion, SystemPrompt: next.SystemPrompt, ReviewPromptTemplate: next.ReviewPromptTemplate, IsActive: next.IsActive, IsDefault: next.IsDefault,
+				OpencodeTransport: next.OpencodeTransport, OpencodeReasoningEffort: next.OpencodeReasoningEffort})
+			if err != nil {
 				return err
 			}
-			stored.ApiKey = s.box.Seal(*input.Key, keyBinding(stored))
-			return q.SetAIProviderKey(ctx, dbsql.SetAIProviderKeyParams{ID: stored.ID, ApiKey: stored.ApiKey})
+			if err := s.sealCredentials(&stored, input); err != nil {
+				return err
+			}
+			if len(stored.ApiKey) == 0 && len(stored.OpencodeHeaders) == 0 {
+				return nil
+			}
+			return q.SetAIProviderKey(ctx, dbsql.SetAIProviderKeyParams{ID: stored.ID, ApiKey: stored.ApiKey, OpencodeHeaders: stored.OpencodeHeaders})
 		}
 		if keyBinding(next) != keyBinding(row) {
 			next.ApiKey = nil
 		}
-		if input.Key != nil {
-			next.ApiKey = s.box.Seal(*input.Key, keyBinding(next))
+		if err := s.sealCredentials(&next, input); err != nil {
+			return err
 		}
 		stored, err = q.EditAIProvider(ctx, dbsql.EditAIProviderParams{ID: id, Name: next.Name, ProviderType: next.ProviderType, ApiBaseUrl: next.ApiBaseUrl,
 			ModelName: next.ModelName, MaxTokensPerRequest: next.MaxTokensPerRequest, Temperature: next.Temperature, InputCostPerMillion: next.InputCostPerMillion,
 			OutputCostPerMillion: next.OutputCostPerMillion, SystemPrompt: next.SystemPrompt, ReviewPromptTemplate: next.ReviewPromptTemplate,
-			IsActive: next.IsActive, IsDefault: next.IsDefault, ApiKey: next.ApiKey})
+			IsActive: next.IsActive, IsDefault: next.IsDefault, ApiKey: next.ApiKey, OpencodeTransport: next.OpencodeTransport,
+			OpencodeReasoningEffort: next.OpencodeReasoningEffort, OpencodeHeaders: next.OpencodeHeaders})
 		return err
 	})
 	return stored, err
@@ -207,10 +257,11 @@ type providerSummary struct {
 
 func view(row dbsql.AiProvider) gin.H {
 	return gin.H{"id": strconv.FormatInt(row.ID, 10), "name": row.Name, "provider_type": row.ProviderType, "model_name": row.ModelName,
-		"is_active": row.IsActive, "is_default": row.IsDefault, "api_base_url": row.ApiBaseUrl, "has_api_key": len(row.ApiKey) != 0,
+		"is_active": row.IsActive, "is_default": row.IsDefault, "api_base_url": optionalPrompt(row.ApiBaseUrl), "has_api_key": len(row.ApiKey) != 0,
 		"max_tokens_per_request": row.MaxTokensPerRequest, "temperature": row.Temperature, "input_cost_per_million": row.InputCostPerMillion,
 		"output_cost_per_million": row.OutputCostPerMillion, "system_prompt": optionalPrompt(row.SystemPrompt), "review_prompt_template": optionalPrompt(row.ReviewPromptTemplate),
-		"opencode_transport": nil, "opencode_reasoning_effort": nil, "has_opencode_headers": false, "last_test": nil}
+		"opencode_transport": optionalPrompt(row.OpencodeTransport), "opencode_reasoning_effort": optionalPrompt(row.OpencodeReasoningEffort),
+		"has_opencode_headers": len(row.OpencodeHeaders) != 0, "last_test": nil}
 }
 
 func optionalPrompt(value string) any {
@@ -243,7 +294,8 @@ func (s *Service) list(c *gin.Context) {
 }
 
 func (s *Service) options(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"provider_types": []string{"anthropic", "openai", "ollama", "vllm", "custom"}, "opencode_endpoints": []string{}, "opencode_transports": []string{}, "reasoning_efforts": []string{}})
+	c.JSON(http.StatusOK, gin.H{"provider_types": []string{"anthropic", "openai", "opencode", "ollama", "vllm", "custom"},
+		"opencode_endpoints": s.openCode.endpoints, "opencode_transports": []string{"responses", "chat"}, "reasoning_efforts": reasoningEfforts})
 }
 
 func providerID(c *gin.Context) (int64, bool) {

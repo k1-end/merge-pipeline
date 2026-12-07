@@ -110,6 +110,9 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 				cacheDir = "/home/merge-pipeline/repository-cache"
 			}
 			repositoryCache = repocache.New(pool, catalog, cacheDir)
+			if err := aiProviders.ConfigureOpenCode(os.Getenv("MERGE_PIPELINE_OPENCODE_BINARY"), os.Getenv("MERGE_PIPELINE_OPENCODE_ENDPOINTS"), os.Getenv("MERGE_PIPELINE_OPENCODE_PROFILES"), repositoryCache); err != nil {
+				return err
+			}
 		}
 	}
 

@@ -101,6 +101,8 @@ Port both OpenCode modes from [`AiReviewRunner.php`](../app/Services/AiReviewRun
 
 ### S6 — Inline publication, remote state, and size labels
 
+Land S6 in order: S6a owns the persistent fence and remote state workflow; S6b adds publication and local finding resolution through S6a's fence; S6c adds policy revisions, label replacement, and scheduled backfill through the same fence. Each lands separately after its share of the gate below passes. S7 depends on all three.
+
 Port manual/automatic inline publication and local finding resolution from [`docs/inline-review-comments.md`](../docs/inline-review-comments.md). Include the MR-level action that publishes the latest completed review, the link between imported discussions and findings, and atomic publication enqueue from S4's completion transaction. Use the pinned GitHub commit and line side or GitLab's base/start/head position; fall back to a valid line for file-level findings but never post on stale or unanchorable diffs. Serialize publication for a review and look up markers before retrying partial success. Preserve remote MR state actions and size labels, including adjustable XS–XL thresholds, policy revisions, relabel, 15-minute backfill, and replacement of only `size/*` labels. Route every remote mutation through the write fence.
 
 - **Owns:** publication/anchoring and sizing packages, remote mutation adapters, and related job/API handlers.

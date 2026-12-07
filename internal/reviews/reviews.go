@@ -16,6 +16,7 @@ import (
 )
 
 type Runner interface {
+	ReviewRepository(context.Context, dbsql.AiProvider, dbsql.GitMergeRequest, dbsql.GitProject, dbsql.GitRevision) (ai.Result, error)
 	Review(context.Context, dbsql.AiProvider, dbsql.GitMergeRequest, []dbsql.GitRevisionChange) (ai.Result, error)
 }
 
@@ -250,16 +251,23 @@ func (s *Service) runReview(ctx context.Context, review dbsql.GitReview) (ai.Res
 	if !provider.IsActive || provider.ConfigVersion != review.ProviderVersion {
 		return ai.Result{}, &ai.Failure{Message: "AI provider settings changed since the review was queued."}
 	}
-	changes, err := s.queries.ListGitRevisionChanges(ctx, review.RevisionID)
-	if err != nil {
-		return ai.Result{}, err
-	}
 	current, err := s.queries.GetGitReview(ctx, review.ID)
 	if err != nil {
 		return ai.Result{}, err
 	}
 	if current.Status != "running" || current.Attempt != review.Attempt {
 		return ai.Result{}, conflict{"review_ineligible", "This review attempt is no longer active."}
+	}
+	if provider.ProviderType == "opencode" {
+		revision, err := s.queries.GetGitRevision(ctx, review.RevisionID)
+		if err != nil {
+			return ai.Result{}, err
+		}
+		return s.runner.ReviewRepository(ctx, provider, mr.GitMergeRequest, project.GitProject, revision)
+	}
+	changes, err := s.queries.ListGitRevisionChanges(ctx, review.RevisionID)
+	if err != nil {
+		return ai.Result{}, err
 	}
 	return s.runner.Review(ctx, provider, mr.GitMergeRequest, changes)
 }

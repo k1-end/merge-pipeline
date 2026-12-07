@@ -19,6 +19,8 @@ For a manual review, configure an active OpenAI, Anthropic, Ollama, vLLM, or cus
 
 `POST /api/v1/projects/{id}/clone-cache` clones or refreshes the project's bare Git cache. Clone URLs must match the project path and configured Git host; public GitHub maps `api.github.com` to `github.com`. Git uses verified HTTPS with redirects disabled. The Compose worker keeps a private repository-cache volume. For a standalone worker, set `MERGE_PIPELINE_REPOSITORY_CACHE` to its private cache directory if the default `/home/merge-pipeline/repository-cache` is unavailable.
 
+OpenCode reviews require a ready cache. For panel-managed OpenCode, select `chat` or `responses`, enter a `provider/model` name, and choose a base from the comma-separated `MERGE_PIPELINE_OPENCODE_ENDPOINTS` list. For deployment-managed OpenCode, leave the transport blank and provide `MERGE_PIPELINE_OPENCODE_PROFILES` on both processes. This file is a JSON object keyed by `provider/model`; each profile defines `api_base_url`, `transport`, and optional `api_key_env`, `headers_env` (header names mapped to environment variable names), and `reasoning_effort`. Supply those environment variables to the worker only. With Compose, mount the profiles file read-only and pass its in-container path through an override file. Private destinations still need independent AI endpoint approval. The CLI sees a private scratch directory and a one-request local gateway; the Go worker alone handles upstream credentials. Connection tests attach only a fixed acknowledgement prompt.
+
 ## Start the isolated stack
 
 ```sh
