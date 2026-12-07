@@ -19,3 +19,6 @@
 /database/*.sqlite*
 /.phpunit.cache/
 /.phpunit.result.cache
+
+# Generated codebase knowledge-graph output (regenerate locally).
+/.understand-anything/
