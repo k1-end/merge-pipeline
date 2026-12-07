@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/k1-end/merge-pipeline/internal/gitremote"
 	"github.com/k1-end/merge-pipeline/internal/platform/database/dbsql"
+	"github.com/k1-end/merge-pipeline/internal/platform/web"
 )
 
 type projectInput struct {
@@ -64,12 +65,12 @@ func projectJSON(row dbsql.GitProject, source string) projectView {
 }
 
 func (s *Catalog) listProjects(c *gin.Context) {
-	page, ok := parsePagination(c)
+	page, ok := web.ParsePagination(c)
 	if !ok {
 		return
 	}
 	ctx := c.Request.Context()
-	rows, err := s.queries.ListGitProjects(ctx, dbsql.ListGitProjectsParams{Limit: page.Size, Offset: page.offset()})
+	rows, err := s.queries.ListGitProjects(ctx, dbsql.ListGitProjectsParams{Limit: page.Size, Offset: page.Offset()})
 	if err != nil {
 		fail(c, err)
 		return

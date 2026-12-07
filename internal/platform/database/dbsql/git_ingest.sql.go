@@ -98,7 +98,7 @@ func (q *Queries) GetGitDeliveryJob(ctx context.Context, arg GetGitDeliveryJobPa
 }
 
 const getGitMergeRequestDetail = `-- name: GetGitMergeRequestDetail :one
-SELECT git_merge_requests.id, git_merge_requests.project_id, git_merge_requests.external_id, git_merge_requests.external_iid, git_merge_requests.title, git_merge_requests.description, git_merge_requests.state, git_merge_requests.author_username, git_merge_requests.source_branch, git_merge_requests.target_branch, git_merge_requests.web_url, git_merge_requests.opened_at, git_merge_requests.external_updated_at, git_merge_requests.closed_at, git_merge_requests.merged_at, git_merge_requests.current_revision_id, git_projects.full_name AS project_name
+SELECT git_merge_requests.id, git_merge_requests.project_id, git_merge_requests.external_id, git_merge_requests.external_iid, git_merge_requests.title, git_merge_requests.description, git_merge_requests.state, git_merge_requests.author_username, git_merge_requests.source_branch, git_merge_requests.target_branch, git_merge_requests.web_url, git_merge_requests.opened_at, git_merge_requests.external_updated_at, git_merge_requests.closed_at, git_merge_requests.merged_at, git_merge_requests.current_revision_id, git_merge_requests.discussion_synced_at, git_merge_requests.discussion_error, git_projects.full_name AS project_name
 FROM git_merge_requests JOIN git_projects ON git_projects.id = git_merge_requests.project_id
 WHERE git_merge_requests.id = $1
 `
@@ -128,13 +128,15 @@ func (q *Queries) GetGitMergeRequestDetail(ctx context.Context, id int64) (GetGi
 		&i.GitMergeRequest.ClosedAt,
 		&i.GitMergeRequest.MergedAt,
 		&i.GitMergeRequest.CurrentRevisionID,
+		&i.GitMergeRequest.DiscussionSyncedAt,
+		&i.GitMergeRequest.DiscussionError,
 		&i.ProjectName,
 	)
 	return i, err
 }
 
 const getGitMergeRequestIdentity = `-- name: GetGitMergeRequestIdentity :one
-SELECT external_id, external_updated_at FROM git_merge_requests WHERE project_id = $1 AND external_iid = $2
+SELECT id, external_id FROM git_merge_requests WHERE project_id = $1 AND external_iid = $2
 `
 
 type GetGitMergeRequestIdentityParams struct {
@@ -143,14 +145,14 @@ type GetGitMergeRequestIdentityParams struct {
 }
 
 type GetGitMergeRequestIdentityRow struct {
-	ExternalID        int64
-	ExternalUpdatedAt pgtype.Timestamptz
+	ID         int64
+	ExternalID int64
 }
 
 func (q *Queries) GetGitMergeRequestIdentity(ctx context.Context, arg GetGitMergeRequestIdentityParams) (GetGitMergeRequestIdentityRow, error) {
 	row := q.db.QueryRow(ctx, getGitMergeRequestIdentity, arg.ProjectID, arg.ExternalIid)
 	var i GetGitMergeRequestIdentityRow
-	err := row.Scan(&i.ExternalID, &i.ExternalUpdatedAt)
+	err := row.Scan(&i.ID, &i.ExternalID)
 	return i, err
 }
 
@@ -324,7 +326,7 @@ ON CONFLICT (project_id, external_iid) DO UPDATE SET
     external_updated_at = excluded.external_updated_at, closed_at = excluded.closed_at, merged_at = excluded.merged_at
 WHERE git_merge_requests.external_id = excluded.external_id
     AND git_merge_requests.external_updated_at <= excluded.external_updated_at
-RETURNING id, project_id, external_id, external_iid, title, description, state, author_username, source_branch, target_branch, web_url, opened_at, external_updated_at, closed_at, merged_at, current_revision_id
+RETURNING id, project_id, external_id, external_iid, title, description, state, author_username, source_branch, target_branch, web_url, opened_at, external_updated_at, closed_at, merged_at, current_revision_id, discussion_synced_at, discussion_error
 `
 
 type UpsertGitMergeRequestParams struct {
@@ -379,6 +381,8 @@ func (q *Queries) UpsertGitMergeRequest(ctx context.Context, arg UpsertGitMergeR
 		&i.ClosedAt,
 		&i.MergedAt,
 		&i.CurrentRevisionID,
+		&i.DiscussionSyncedAt,
+		&i.DiscussionError,
 	)
 	return i, err
 }

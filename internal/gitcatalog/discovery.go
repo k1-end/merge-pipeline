@@ -63,13 +63,16 @@ func checkDiscoverable(source dbsql.GitSource) error {
 	return nil
 }
 
-func (s *Catalog) RegisterWorkers(workers *river.Workers) {
-	river.AddWorker(workers, &discoverWorker{catalog: s})
+type DiscoveredProjectSync func(context.Context, pgx.Tx, *river.Client[pgx.Tx], int64) error
+
+func (s *Catalog) RegisterWorkers(workers *river.Workers, enqueueSync DiscoveredProjectSync) {
+	river.AddWorker(workers, &discoverWorker{catalog: s, enqueueSync: enqueueSync})
 }
 
 type discoverWorker struct {
 	river.WorkerDefaults[discoveryArgs]
-	catalog *Catalog
+	catalog     *Catalog
+	enqueueSync DiscoveredProjectSync
 }
 
 func (*discoverWorker) Timeout(*river.Job[discoveryArgs]) time.Duration { return 5 * time.Minute }
@@ -118,11 +121,17 @@ func (w *discoverWorker) Work(ctx context.Context, job *river.Job[discoveryArgs]
 			return jobs.Permanent("Git source changed during discovery.")
 		}
 		for _, project := range discovered {
-			if err := q.UpsertDiscoveredGitProject(ctx, dbsql.UpsertDiscoveredGitProjectParams{
+			stored, err := q.UpsertDiscoveredGitProject(ctx, dbsql.UpsertDiscoveredGitProjectParams{
 				SourceID: source.ID, ExternalID: project.ID, Name: project.Name, FullName: project.FullName,
 				WebUrl: project.WebURL, CloneUrl: project.CloneURL, DefaultBranch: project.DefaultBranch,
-			}); err != nil {
+			})
+			if err != nil {
 				return err
+			}
+			if stored.IsActive && w.enqueueSync != nil {
+				if err := w.enqueueSync(ctx, tx, river.ClientFromContext[pgx.Tx](ctx), stored.ID); err != nil {
+					return err
+				}
 			}
 		}
 		_, err = river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job)

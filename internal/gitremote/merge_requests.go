@@ -99,11 +99,11 @@ func (c *Client) MergeRequestSnapshot(ctx context.Context, projectID int64, full
 }
 
 func (c *Client) githubSnapshot(ctx context.Context, projectID int64, fullName string, iid int64) (Snapshot, error) {
-	owner, repo, ok := strings.Cut(fullName, "/")
-	if !ok || !validRepositoryPart(owner) || !validRepositoryPart(repo) {
-		return Snapshot{}, &Failure{Message: "GitHub repository must use owner/repository format."}
+	repo, err := githubRepository(fullName)
+	if err != nil {
+		return Snapshot{}, err
 	}
-	path := "repos/" + fullName + "/pulls/" + strconv.FormatInt(iid, 10)
+	path := repo + "/pulls/" + strconv.FormatInt(iid, 10)
 	var before githubPull
 	if err := c.get(ctx, path, nil, &before); err != nil {
 		return Snapshot{}, err
@@ -245,6 +245,14 @@ func (m gitlabMergeRequest) matches(projectID, iid int64) bool {
 
 func validRepositoryPart(part string) bool {
 	return part != "" && part != "." && part != ".." && !strings.ContainsAny(part, "/~") && basePath.MatchString("/"+part)
+}
+
+func githubRepository(fullName string) (string, error) {
+	owner, repo, ok := strings.Cut(fullName, "/")
+	if !ok || !validRepositoryPart(owner) || !validRepositoryPart(repo) {
+		return "", &Failure{Message: "GitHub repository must use owner/repository format."}
+	}
+	return "repos/" + fullName, nil
 }
 
 func validSHA(sha string) bool {

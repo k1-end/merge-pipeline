@@ -156,7 +156,7 @@ func TestGitCatalogStaffSetupAndDiscovery(t *testing.T) {
 	staffRequest("PATCH", sourcePath, `{"base_url":"https://unrelated.example/api/v4"}`, http.StatusConflict)
 	assertJSONFields(t, staffRequest("PATCH", sourcePath, `{"sync_enabled":false}`, http.StatusOK), `"has_access_token":true`)
 	workers := jobs.NewWorkers()
-	catalog.RegisterWorkers(workers)
+	catalog.RegisterWorkers(workers, nil)
 	worker, err := jobs.NewClient(pool, workers, logger)
 	if err != nil {
 		t.Fatal(err)

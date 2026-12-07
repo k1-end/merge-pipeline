@@ -27,7 +27,7 @@
 
 ## Execution order
 
-`S1 → S2 → S3a → S3b.1 → S3b.2 → S4 → (S5 and S6 in parallel) → S7 completion → S8`. S7 can start from S2's API fixtures in parallel with S3–S6; merge it only after the full backend API is available. Use separate changesets against `main`. Steps S3b–S6 and S8 merit the most careful review. Keep Laravel runnable through S7: before cutover, rollback is dropping or reverting a Go changeset and recreating its disposable environment as needed, not reversing Laravel migrations.
+`S1 → S2 → S3a → S3b.1 → S3b.2 → S4a → S4b → (S5 and S6 in parallel) → S7 completion → S8`. S7 can start from S2's API fixtures in parallel with S3–S6; merge it only after the full backend API is available. Use separate changesets against `main`. Steps S3b–S6 and S8 merit the most careful review. Keep Laravel runnable through S7: before cutover, rollback is dropping or reverting a Go changeset and recreating its disposable environment as needed, not reversing Laravel migrations.
 
 ### S1 — Runnable Go foundation
 
@@ -64,12 +64,19 @@ Extend S3b.1's import path with discussion webhook handling, discussion refresh 
 - **Owns:** Git MR listing/discussion adapters, discussion and sync log storage and APIs, periodic jobs, and sync/replay/reconciliation operator commands.
 - **Gate:** Fake providers and real PostgreSQL/River prove no records are missed when an MR changes mid-poll, polling repairs a missed webhook, discussion refresh tracks deletions, and reconciliation does not mutate in dry-run mode. Poll/replay share the atomic import/intent boundary, and all-state replay finds a request opened and closed inside the specified window without importing older closed history.
 
-### S4 — First end-to-end review and job lifecycle
+### S4a — First end-to-end review
 
-Using [`Reviews.php`](../app/Services/Reviews.php), [`AiReviewRunner.php`](../app/Services/AiReviewRunner.php), and [`ReviewAndSyncTest.php`](../tests/ReviewAndSyncTest.php), ship the first working slice: webhook → imported MR → staff-triggered review through a fake OpenAI-compatible HTTP provider → findings and execution log. Capture immutable diff and revision data; record tokens, cost, duration, and safe errors. Add request filtering, batch review, automatic eligibility by revision (including draft opt-in), provider settings and the project-provider binding, and status/cancellation endpoints. Keep publication disabled; define its transaction boundary for S6.
+Using [`Reviews.php`](../app/Services/Reviews.php), [`AiReviewRunner.php`](../app/Services/AiReviewRunner.php), and [`ReviewAndSyncTest.php`](../tests/ReviewAndSyncTest.php), ship the first working slice: webhook → imported MR → staff-triggered review through a fake OpenAI-compatible HTTP provider → findings and execution log. Capture immutable diff and revision data; record tokens, cost, duration, and safe errors. Add provider settings and the project-provider binding. Keep publication disabled; define its transaction boundary for S6.
 
 - **Owns:** review state and HTTP API, provider interface and initial HTTP transport, log retrieval, and typed review job/queue lifecycle.
-- **Gate:** A test drives Gin, PostgreSQL, and a real River worker through the slice. Duplicate requests cannot reserve two active reviews; cancelled or stale automatic jobs do not call providers; inactive and ineligible draft requests are skipped. Exercise staff cancellation with CSRF and assert both the River job and domain review settle consistently. Cover transient retry, permanent failure, exhausted attempts, crash recovery, log ordering, and redaction.
+- **Gate:** A test drives Gin, PostgreSQL, and a real River worker through the slice. Duplicate requests cannot reserve two active reviews. Verify pinned inputs, transient retry, permanent failure, exhausted attempts, log ordering, and redaction.
+
+### S4b — Review automation, filters and recovery controls
+
+Add merge request filters, batch review, automatic eligibility by revision (including draft opt-in), job status/cancellation, safe reruns, and recovery of orphaned reviews. Wire review rows into the request detail and dashboard reads.
+
+- **Owns:** Job controls and dashboard/review listing APIs, automatic revision producer, and review recovery.
+- **Gate:** Cancelled or stale automatic jobs do not call providers; inactive and ineligible draft requests are skipped. Exercise staff cancellation with CSRF and assert both the River job and domain review settle consistently. Verify crash recovery, filter parity and batch reservation.
 
 ### S5 — Complete provider and repository-cache parity
 

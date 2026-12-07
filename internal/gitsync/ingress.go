@@ -146,7 +146,7 @@ func normalizeDelivery(provider, event string, body []byte) (int64, int64, error
 	}
 	var project, iid json.Number
 	switch {
-	case provider == "github" && event == "pull_request":
+	case provider == "github" && (event == "pull_request" || event == "pull_request_review" || event == "pull_request_review_comment" || event == "issue_comment"):
 		var payload struct {
 			Repository struct {
 				ID json.Number `json:"id"`
@@ -154,12 +154,22 @@ func normalizeDelivery(provider, event string, body []byte) (int64, int64, error
 			PullRequest struct {
 				Number json.Number `json:"number"`
 			} `json:"pull_request"`
+			Issue struct {
+				Number      json.Number `json:"number"`
+				PullRequest *struct{}   `json:"pull_request"`
+			} `json:"issue"`
 		}
 		if json.Unmarshal(trimmed, &payload) != nil {
 			return 0, 0, invalid
 		}
 		project, iid = payload.Repository.ID, payload.PullRequest.Number
-	case provider == "gitlab" && event == "Merge Request Hook":
+		if event == "issue_comment" {
+			if payload.Issue.PullRequest == nil {
+				return 0, 0, nil
+			}
+			iid = payload.Issue.Number
+		}
+	case provider == "gitlab" && (event == "Merge Request Hook" || event == "Note Hook"):
 		var payload struct {
 			Project struct {
 				ID json.Number `json:"id"`
@@ -167,11 +177,20 @@ func normalizeDelivery(provider, event string, body []byte) (int64, int64, error
 			Attributes struct {
 				IID json.Number `json:"iid"`
 			} `json:"object_attributes"`
+			MergeRequest *struct {
+				IID json.Number `json:"iid"`
+			} `json:"merge_request"`
 		}
 		if json.Unmarshal(trimmed, &payload) != nil {
 			return 0, 0, invalid
 		}
 		project, iid = payload.Project.ID, payload.Attributes.IID
+		if event == "Note Hook" {
+			if payload.MergeRequest == nil {
+				return 0, 0, nil
+			}
+			iid = payload.MergeRequest.IID
+		}
 	default:
 		return 0, 0, nil
 	}

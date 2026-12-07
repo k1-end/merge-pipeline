@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"math"
 	"mime"
 	"net/http"
 	"strconv"
@@ -112,31 +111,6 @@ func readJSON[T any](c *gin.Context) (*T, bool) {
 		web.Fail(c, http.StatusBadRequest, "invalid_json", "Send a single JSON object with supported fields.")
 	}
 	return nil, false
-}
-
-type pagination struct {
-	Number int64 `json:"number"`
-	Size   int32 `json:"size"`
-	Total  int64 `json:"total"`
-}
-
-func (p pagination) offset() int32 { return int32((p.Number - 1) * int64(p.Size)) }
-
-func parsePagination(c *gin.Context) (pagination, bool) {
-	number, pageOK := positiveID(c.DefaultQuery("page", "1"))
-	size, sizeOK := positiveID(c.DefaultQuery("per_page", "30"))
-	fields := make(invalidFields)
-	if !sizeOK || size > 100 {
-		fields["per_page"] = "Use a page size between 1 and 100."
-	}
-	if !pageOK || (sizeOK && number-1 > math.MaxInt32/size) {
-		fields["page"] = "Use a supported positive page number."
-	}
-	if len(fields) != 0 {
-		fail(c, fields)
-		return pagination{}, false
-	}
-	return pagination{Number: number, Size: int32(size)}, true
 }
 
 func set[T any](target *T, value *T) {

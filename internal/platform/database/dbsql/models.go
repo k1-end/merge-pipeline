@@ -17,23 +17,34 @@ type AppUser struct {
 	CreatedAt    pgtype.Timestamptz
 }
 
+type GitDiscussion struct {
+	ID             int64
+	MergeRequestID int64
+	ProviderKind   string
+	ExternalID     int64
+	Details        []byte
+	DeletedAt      pgtype.Timestamptz
+}
+
 type GitMergeRequest struct {
-	ID                int64
-	ProjectID         int64
-	ExternalID        int64
-	ExternalIid       int64
-	Title             string
-	Description       string
-	State             string
-	AuthorUsername    string
-	SourceBranch      string
-	TargetBranch      string
-	WebUrl            string
-	OpenedAt          pgtype.Timestamptz
-	ExternalUpdatedAt pgtype.Timestamptz
-	ClosedAt          pgtype.Timestamptz
-	MergedAt          pgtype.Timestamptz
-	CurrentRevisionID pgtype.Int8
+	ID                 int64
+	ProjectID          int64
+	ExternalID         int64
+	ExternalIid        int64
+	Title              string
+	Description        string
+	State              string
+	AuthorUsername     string
+	SourceBranch       string
+	TargetBranch       string
+	WebUrl             string
+	OpenedAt           pgtype.Timestamptz
+	ExternalUpdatedAt  pgtype.Timestamptz
+	ClosedAt           pgtype.Timestamptz
+	MergedAt           pgtype.Timestamptz
+	CurrentRevisionID  pgtype.Int8
+	DiscussionSyncedAt pgtype.Timestamptz
+	DiscussionError    pgtype.Text
 }
 
 type GitProject struct {
@@ -80,6 +91,23 @@ type GitSource struct {
 	IsActive          bool
 	SyncEnabled       bool
 	ConnectionVersion int64
+}
+
+type GitSyncCheckpoint struct {
+	Kind string
+	Slot pgtype.Timestamptz
+}
+
+type GitSyncLog struct {
+	ID           int64
+	ProjectID    int64
+	Operation    string
+	Status       string
+	NewCount     int32
+	UpdatedCount int32
+	Errors       []string
+	StartedAt    pgtype.Timestamptz
+	CompletedAt  pgtype.Timestamptz
 }
 
 type GitWebhookDelivery struct {

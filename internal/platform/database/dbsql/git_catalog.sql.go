@@ -429,13 +429,14 @@ func (q *Queries) UpdateGitSource(ctx context.Context, arg UpdateGitSourceParams
 	return i, err
 }
 
-const upsertDiscoveredGitProject = `-- name: UpsertDiscoveredGitProject :exec
+const upsertDiscoveredGitProject = `-- name: UpsertDiscoveredGitProject :one
 INSERT INTO git_projects (source_id, external_id, name, full_name, web_url, clone_url, default_branch)
 VALUES ($1,$2,$3,$4,$5,$6,$7)
 ON CONFLICT (source_id, external_id) DO UPDATE SET
     name = excluded.name, full_name = excluded.full_name, web_url = excluded.web_url,
     clone_url = COALESCE(NULLIF(excluded.clone_url, ''), git_projects.clone_url),
     default_branch = excluded.default_branch
+RETURNING id, is_active
 `
 
 type UpsertDiscoveredGitProjectParams struct {
@@ -448,8 +449,13 @@ type UpsertDiscoveredGitProjectParams struct {
 	DefaultBranch string
 }
 
-func (q *Queries) UpsertDiscoveredGitProject(ctx context.Context, arg UpsertDiscoveredGitProjectParams) error {
-	_, err := q.db.Exec(ctx, upsertDiscoveredGitProject,
+type UpsertDiscoveredGitProjectRow struct {
+	ID       int64
+	IsActive bool
+}
+
+func (q *Queries) UpsertDiscoveredGitProject(ctx context.Context, arg UpsertDiscoveredGitProjectParams) (UpsertDiscoveredGitProjectRow, error) {
+	row := q.db.QueryRow(ctx, upsertDiscoveredGitProject,
 		arg.SourceID,
 		arg.ExternalID,
 		arg.Name,
@@ -458,5 +464,7 @@ func (q *Queries) UpsertDiscoveredGitProject(ctx context.Context, arg UpsertDisc
 		arg.CloneUrl,
 		arg.DefaultBranch,
 	)
-	return err
+	var i UpsertDiscoveredGitProjectRow
+	err := row.Scan(&i.ID, &i.IsActive)
+	return i, err
 }

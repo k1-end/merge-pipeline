@@ -79,18 +79,53 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	}
 	const apiToken, hookSecret = "fixture-api-token", "fixture-hook-secret"
 	base, head, start := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	var githubClosed, commentDeleted atomic.Bool
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+apiToken {
 			t.Error("fake Git provider did not receive expected authorization")
 		}
 		switch r.URL.Path {
+		case "/github/api/v3/repos/team/service/pulls":
+			if r.URL.Query().Get("state") == "all" {
+				io.WriteString(w, `[{"number":11,"created_at":"2026-05-01T08:00:00Z","updated_at":"2026-05-01T11:00:00Z"},
+					{"number":10,"created_at":"2026-05-01T09:05:00Z","closed_at":"2026-05-01T09:20:00Z","updated_at":"2026-05-01T10:30:00Z"},
+					{"number":9,"created_at":"2026-05-01T09:00:00Z","updated_at":"2026-05-01T09:30:00Z"}]`)
+			} else if githubClosed.Load() {
+				io.WriteString(w, `[]`)
+			} else {
+				io.WriteString(w, `[{"number":12,"created_at":"2026-05-01T09:00:00Z","updated_at":"2026-05-01T09:30:00Z"},{"number":9,"updated_at":"2026-05-01T09:30:00Z"}]`)
+			}
 		case "/github/api/v3/repos/team/service/pulls/9":
-			fmt.Fprintf(w, `{"id":789,"number":9,"title":"Validate configuration","body":"Adds a check.","state":"open","changed_files":1,
+			state := "open"
+			if githubClosed.Load() {
+				state = "closed"
+			}
+			fmt.Fprintf(w, `{"id":789,"number":9,"title":"Validate configuration","body":"Adds a check.","state":%q,"changed_files":1,
 				"created_at":"2026-05-01T09:00:00Z","updated_at":"2026-05-01T09:30:00Z","user":{"login":"dev"},
 				"html_url":"https://github.example/team/service/pull/9","head":{"sha":%q,"ref":"config-check"},
-				"base":{"sha":%q,"ref":"main","repo":{"id":823}}}`, head, base)
+				"base":{"sha":%q,"ref":"main","repo":{"id":823}}}`, state, head, base)
+		case "/github/api/v3/repos/team/service/pulls/10", "/github/api/v3/repos/team/service/pulls/12":
+			number := strings.TrimPrefix(r.URL.Path, "/github/api/v3/repos/team/service/pulls/")
+			state := "closed"
+			if number == "12" && !githubClosed.Load() {
+				state = "open"
+			}
+			fmt.Fprintf(w, `{"id":99%s,"number":%s,"title":"Missed delivery","state":%q,"changed_files":0,
+				"created_at":"2026-05-01T09:05:00Z","updated_at":"2026-05-01T10:30:00Z",
+				"head":{"sha":%q,"ref":"topic"},"base":{"sha":%q,"ref":"main","repo":{"id":823}}}`, number, number, state, head, base)
 		case "/github/api/v3/repos/team/service/pulls/9/files":
 			io.WriteString(w, `[{"filename":"settings.go","status":"modified","patch":"@@ -1 +1 @@\n-old\n+new\n"}]`)
+		case "/github/api/v3/repos/team/service/issues/9/comments":
+			if commentDeleted.Load() {
+				io.WriteString(w, `[]`)
+			} else {
+				io.WriteString(w, `[{"id":42,"user":{"login":"reviewer"},"body":"Check this value."}]`)
+			}
+		case "/github/api/v3/repos/team/service/pulls/9/comments", "/github/api/v3/repos/team/service/pulls/9/reviews",
+			"/github/api/v3/repos/team/service/pulls/10/files", "/github/api/v3/repos/team/service/pulls/10/comments", "/github/api/v3/repos/team/service/pulls/10/reviews", "/github/api/v3/repos/team/service/issues/10/comments",
+			"/github/api/v3/repos/team/service/pulls/12/files", "/github/api/v3/repos/team/service/pulls/12/comments", "/github/api/v3/repos/team/service/pulls/12/reviews", "/github/api/v3/repos/team/service/issues/12/comments",
+			"/self-managed/api/v4/projects/761/merge_requests/27/discussions", "/self-managed/api/v4/projects/761/merge_requests":
+			io.WriteString(w, `[]`)
 		case "/self-managed/api/v4/projects/761/merge_requests/27":
 			fmt.Fprintf(w, `{"id":790,"iid":27,"project_id":761,"target_project_id":761,"title":"Draft change","state":"opened","draft":true,
 				"created_at":"2026-05-01T10:00:00Z","updated_at":"2026-05-01T10:05:00Z","author":{"username":"dev"},
@@ -139,7 +174,7 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	router := web.NewRouter(database.Readiness(pool))
 	api := auth.Register(router)
 	catalog.Register(api, queue)
-	gitSync.Register(api)
+	gitSync.Register(api, queue)
 	gitSync.RegisterWebhooks(router, queue)
 	serve := func(method, path, body string, headers http.Header, cookies ...*http.Cookie) *httptest.ResponseRecorder {
 		r := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
@@ -238,6 +273,7 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	gitsync.RegisterSchedule(worker)
 	events, unsubscribe := worker.Subscribe(river.EventKindJobCompleted, river.EventKindJobCancelled, river.EventKindJobFailed)
 	defer unsubscribe()
 	if err := worker.Start(ctx); err != nil {
@@ -320,6 +356,65 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	}
 	if observed[0] == observed[1] {
 		t.Fatal("same revision produced more than one intent")
+	}
+	assertJSONFields(t, getDetail(9), `"body":"Check this value."`)
+	commentDeleted.Store(true)
+	commentEvent := `{"repository":{"id":823},"issue":{"number":9,"pull_request":{}}}`
+	headers := ghSign(commentEvent, "discussion-deleted")
+	headers.Set("X-GitHub-Event", "issue_comment")
+	commentJob := jsonString(t, check(serve("POST", github, commentEvent, headers), http.StatusAccepted), "job_id")
+	waitIngest(commentJob, rivertype.JobStateCompleted)
+	assertJSONFields(t, getDetail(9), `"discussions":[]`)
+	count("SELECT count(*) FROM git_discussions WHERE deleted_at IS NOT NULL", 1)
+	var projectID int64
+	if err := pool.QueryRow(ctx, `SELECT id FROM git_projects WHERE external_id = 823`).Scan(&projectID); err != nil {
+		t.Fatal(err)
+	}
+	pollPath := fmt.Sprintf("/api/v1/projects/%d/sync", projectID)
+	check(serve("POST", pollPath, "", nil, cookies...), http.StatusForbidden)
+	pollID := jsonString(t, check(serve("POST", pollPath, "", staffHeaders, cookies...), http.StatusAccepted), "job_id")
+	for {
+		select {
+		case event := <-events:
+			if strconv.FormatInt(event.Job.ID, 10) != pollID {
+				continue
+			}
+			if event.Job.State != rivertype.JobStateCompleted {
+				t.Fatalf("poll job %s: %v", event.Job.State, event.Job.Errors)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		break
+	}
+	assertJSONFields(t, getDetail(12), `"title":"Missed delivery"`)
+	count("SELECT count(*) FROM git_projects WHERE last_synced_at IS NOT NULL", 1)
+	githubClosed.Store(true)
+	dry, err := gitSync.Reconcile(ctx, projectID, true)
+	if err != nil || len(dry.Projects) != 1 || len(dry.Projects[0].WouldRefresh) != 2 {
+		t.Fatalf("dry-run: %+v: %v", dry, err)
+	}
+	count("SELECT count(*) FROM git_merge_requests WHERE state = 'closed'", 0)
+	count("SELECT count(*) FROM git_sync_logs WHERE operation = 'reconcile'", 0)
+	result, err := gitSync.Reconcile(ctx, projectID, false)
+	if err != nil || result.Projects[0].Updated != 2 {
+		t.Fatalf("reconcile: %+v: %v", result, err)
+	}
+	parseTime := func(value string) time.Time { parsed, _ := time.Parse(time.RFC3339, value); return parsed }
+	replay, err := gitSync.Replay(ctx, parseTime("2026-05-01T09:01:00Z"), parseTime("2026-05-01T10:00:00Z"))
+	if err != nil || replay.Failed != 0 {
+		t.Fatalf("replay: %+v: %v", replay, err)
+	}
+	assertJSONFields(t, getDetail(10), `"state":"closed"`)
+	count("SELECT count(*) FROM git_merge_requests WHERE external_iid = 11", 0)
+	assertJSONFields(t, check(serve("GET", "/api/v1/sync-logs", "", staffHeaders, cookies...), http.StatusOK), `"operation":"replay"`, `"status":"completed"`)
+	count("SELECT count(*) FROM git_sync_checkpoints", 3)
+	count("SELECT count(*) FROM river_job WHERE kind = 'git_sync_project' AND args->>'automatic' = 'true'", 0)
+	if _, err := pool.Exec(ctx, `UPDATE git_webhook_deliveries SET processed_at = now() - interval '31 days' WHERE dedup_key = 'id:discussion-deleted'`); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := gitSync.Prune(ctx); err != nil || deleted != 1 {
+		t.Fatalf("prune: %d: %v", deleted, err)
 	}
 }
 

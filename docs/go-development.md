@@ -1,8 +1,19 @@
 # Go port development
 
-The Go stack supports staff sessions, read-only queue inspection, Git source and project setup, and signed merge request webhook imports through S3b.1 of the [Go port plan](../plans/go-port.md). Keep using Laravel for the dashboard, production webhook intake, sync, and reviews. Do not mount Laravel volumes, reuse its database credentials, or repoint its webhooks.
+The Go stack supports staff sessions, read-only queue inspection, Git source and project setup, merge request and discussion imports, and scheduled sync through S3b.2 of the [Go port plan](../plans/go-port.md). Keep using Laravel for the dashboard, production webhook intake, and reviews. Do not mount Laravel volumes, reuse its database credentials, or repoint its webhooks.
 
 For development webhook tests, configure the source's webhook secret and an active project in the Go stack. A `202` response means the delivery and its River job are committed; use the returned `job_id` in the queue UI to check import status. GitLab returns revision SHAs alongside the diff. GitHub's pull-request file endpoint is live, so the importer checks the revision and file count before and after reading it and rejects detectable changes or truncation. GitHub's endpoint does not provide an immutable snapshot token.
+
+The worker checks for due 15-minute polls, six-hour stale sweeps, and daily pruning on startup and at UTC minute boundaries. Scheduled sync respects source `sync_enabled`. Manual sync and webhook intake still work for an active source with scheduling disabled. A failed project scan leaves its prior cursor in place. Polling uses a one-minute overlap so it can recover a request that moved to an already visited page during the previous scan.
+
+```sh
+merge-pipeline sync [--stale]
+merge-pipeline reconcile [PROJECT_ID] [--dry-run]
+merge-pipeline replay --from 2026-05-01T09:00:00Z --through 2026-05-01T10:00:00Z
+merge-pipeline prune-webhooks
+```
+
+`sync` queues work; `reconcile` and `replay` run synchronously. Replay accepts windows of up to 30 days, scans all request states, and can be rerun if any project fails. Replay refreshes known open discussions even when the provider's request timestamp did not change. Use provider redelivery for discussion-only events on already closed requests that do not appear in the window.
 
 ## Start the isolated stack
 

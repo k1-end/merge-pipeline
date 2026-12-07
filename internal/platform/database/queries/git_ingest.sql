@@ -36,7 +36,7 @@ WHERE git_merge_requests.external_id = excluded.external_id
 RETURNING *;
 
 -- name: GetGitMergeRequestIdentity :one
-SELECT external_id, external_updated_at FROM git_merge_requests WHERE project_id = $1 AND external_iid = $2;
+SELECT id, external_id FROM git_merge_requests WHERE project_id = $1 AND external_iid = $2;
 
 -- name: CreateGitRevision :one
 INSERT INTO git_revisions (merge_request_id, base_sha, start_sha, head_sha) VALUES ($1, $2, $3, $4)

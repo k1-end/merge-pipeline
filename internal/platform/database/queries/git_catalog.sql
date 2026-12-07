@@ -30,13 +30,14 @@ INSERT INTO git_projects (source_id, external_id, name, full_name, web_url, clon
     default_branch, is_active, auto_review_enabled, review_on_draft, auto_post_comments_enabled)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *;
 
--- name: UpsertDiscoveredGitProject :exec
+-- name: UpsertDiscoveredGitProject :one
 INSERT INTO git_projects (source_id, external_id, name, full_name, web_url, clone_url, default_branch)
 VALUES ($1,$2,$3,$4,$5,$6,$7)
 ON CONFLICT (source_id, external_id) DO UPDATE SET
     name = excluded.name, full_name = excluded.full_name, web_url = excluded.web_url,
     clone_url = COALESCE(NULLIF(excluded.clone_url, ''), git_projects.clone_url),
-    default_branch = excluded.default_branch;
+    default_branch = excluded.default_branch
+RETURNING id, is_active;
 
 -- name: LockGitProject :one
 SELECT * FROM git_projects WHERE id = $1 FOR UPDATE;

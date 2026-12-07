@@ -44,6 +44,9 @@ type deliveryWorker struct {
 
 func (s *Service) RegisterWorkers(workers *river.Workers) {
 	river.AddWorker(workers, &deliveryWorker{sync: s})
+	river.AddWorker(workers, &projectWorker{sync: s})
+	river.AddWorker(workers, &fanoutWorker{sync: s})
+	river.AddWorker(workers, &scheduleWorker{sync: s})
 }
 
 func (*deliveryWorker) Timeout(*river.Job[deliveryJob]) time.Duration { return 5 * time.Minute }
@@ -75,6 +78,9 @@ func (w *deliveryWorker) Work(ctx context.Context, job *river.Job[deliveryJob]) 
 	})
 	if err == nil {
 		return nil
+	}
+	if err := s.recordDiscussionFailure(ctx, err); err != nil {
+		return errors.New("Git discussion failure could not be recorded.")
 	}
 	var cancelled *river.JobCancelError
 	var remote *gitremote.Failure
@@ -110,48 +116,80 @@ func (s *Service) importDelivery(ctx context.Context, tx pgx.Tx, q *dbsql.Querie
 	if err := q.LockGitProjectSync(ctx, project.ID); err != nil {
 		return err
 	}
-	return s.importRequest(ctx, tx, q, project, delivery.SourceBinding, delivery.RequestIid.Int64)
+	started := time.Now()
+	discussionOnly := delivery.EventType != "pull_request" && delivery.EventType != "Merge Request Hook"
+	counts, err := s.importRequest(ctx, tx, q, project, delivery.SourceBinding, delivery.RequestIid.Int64, false, discussionOnly)
+	if err != nil {
+		return err
+	}
+	return recordSync(ctx, q, project.ID, "webhook", started, counts, nil)
 }
 
 // importRequest is called with the project sync lock held. Explicit operator
 // and webhook reads are independent of the source's scheduled sync flag.
-func (s *Service) importRequest(ctx context.Context, tx pgx.Tx, q *dbsql.Queries, project dbsql.GitProject, binding string, iid int64) error {
+func (s *Service) importRequest(ctx context.Context, tx pgx.Tx, q *dbsql.Queries, project dbsql.GitProject, binding string, iid int64, automatic, discussionOnly bool) (syncCounts, error) {
+	var counts syncCounts
 	projectRow, err := q.GetGitProject(ctx, project.ID)
 	if err != nil {
-		return err
+		return counts, err
 	}
 	project = projectRow.GitProject
 	source, err := q.GetGitSource(ctx, project.SourceID)
 	if err != nil {
-		return err
+		return counts, err
 	}
-	if !project.IsActive || !source.IsActive || sourceBinding(source) != binding {
-		return nil
+	if !project.IsActive || !source.IsActive || sourceBinding(source) != binding || (automatic && !source.SyncEnabled) {
+		return counts, nil
 	}
 	client, err := s.catalog.ClientForSource(source)
 	if err != nil {
-		return err
+		return counts, err
 	}
-	snapshot, err := client.MergeRequestSnapshot(ctx, project.ExternalID, project.FullName, iid)
+	identity, err := q.GetGitMergeRequestIdentity(ctx, dbsql.GetGitMergeRequestIdentityParams{ProjectID: project.ID, ExternalIid: iid})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return counts, err
+	}
+	var snapshot gitremote.Snapshot
+	if !discussionOnly || identity.ID == 0 {
+		snapshot, err = client.MergeRequestSnapshot(ctx, project.ExternalID, project.FullName, iid)
+		if err != nil {
+			return counts, err
+		}
+	}
+	discussions, err := client.Discussions(ctx, project.ExternalID, project.FullName, iid)
 	if err != nil {
-		return err
+		return counts, discussionFailure{requestID: identity.ID, err: err}
 	}
 	// Check configuration again without holding catalog row locks across HTTP.
 	currentSource, err := q.LockGitSource(ctx, source.ID)
 	if err != nil {
-		return err
+		return counts, err
 	}
 	currentProject, err := q.LockGitProject(ctx, project.ID)
 	if err != nil {
-		return err
+		return counts, err
 	}
-	if !currentSource.IsActive || !currentProject.IsActive || sourceBinding(currentSource) != binding {
-		return nil
+	if !currentSource.IsActive || !currentProject.IsActive || sourceBinding(currentSource) != binding || (automatic && !currentSource.SyncEnabled) {
+		return counts, nil
 	}
 	if currentSource.ConnectionVersion != source.ConnectionVersion || currentProject.FullName != project.FullName {
-		return &gitremote.Failure{Message: "Git source or project changed during import.", Retryable: true}
+		return counts, &gitremote.Failure{Message: "Git source or project changed during import.", Retryable: true}
 	}
-	return s.applySnapshot(ctx, tx, q, currentProject, snapshot)
+	if snapshot.Request.ID != 0 {
+		if err := s.applySnapshot(ctx, tx, q, currentProject, snapshot); err != nil {
+			return counts, err
+		}
+		if identity.ID == 0 {
+			counts.New = 1
+			identity, err = q.GetGitMergeRequestIdentity(ctx, dbsql.GetGitMergeRequestIdentityParams{ProjectID: project.ID, ExternalIid: iid})
+			if err != nil {
+				return counts, err
+			}
+		} else {
+			counts.Updated = 1
+		}
+	}
+	return counts, saveDiscussions(ctx, q, identity.ID, discussions)
 }
 
 func (s *Service) applySnapshot(ctx context.Context, tx pgx.Tx, q *dbsql.Queries, project dbsql.GitProject, snapshot gitremote.Snapshot) error {

@@ -26,7 +26,7 @@ import (
 	"github.com/k1-end/merge-pipeline/internal/staff"
 )
 
-const usage = "Usage: merge-pipeline <web|worker|migrate|queue-probe|staff create>"
+const usage = "Usage: merge-pipeline <web|worker|migrate|queue-probe|staff create|sync [--stale]|reconcile [PROJECT_ID] [--dry-run]|replay --from UTC --through UTC|prune-webhooks>"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -44,12 +44,16 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 		_, err := fmt.Fprintln(out, usage)
 		return err
 	}
-	if len(args) == 0 || (len(args) != 1 && args[0] != "staff") {
+	if len(args) == 0 {
 		return errors.New(usage)
 	}
 	command := args[0]
 	switch command {
-	case "web", "worker", "migrate", "queue-probe", "staff":
+	case "web", "worker", "migrate", "queue-probe", "prune-webhooks":
+		if len(args) != 1 {
+			return errors.New(usage)
+		}
+	case "staff", "sync", "reconcile", "replay":
 	default:
 		return errors.New(usage)
 	}
@@ -65,7 +69,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 
 	var catalog *gitcatalog.Catalog
 	var gitSync *gitsync.Service
-	if command == "web" || command == "worker" {
+	if command == "web" || command == "worker" || command == "reconcile" || command == "replay" {
 		box, err := secrets.New(os.Getenv("MERGE_PIPELINE_ENCRYPTION_KEY"))
 		if err != nil {
 			return err
@@ -109,19 +113,22 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 		queueui.Mount(router, auth, ui)
 		api := auth.Register(router)
 		catalog.Register(api, client)
-		gitSync.Register(api)
+		gitSync.Register(api, client)
 		gitSync.RegisterWebhooks(router, client)
 		logger.Info("starting HTTP server", "address", addr)
 		return web.Run(ctx, addr, router)
 	case "worker":
 		workers := jobs.NewWorkers()
-		catalog.RegisterWorkers(workers)
+		catalog.RegisterWorkers(workers, gitsync.EnqueueDiscovered)
 		gitSync.RegisterWorkers(workers)
 		client, err := jobs.NewClient(pool, workers, logger)
 		if err != nil {
 			return err
 		}
+		gitsync.RegisterSchedule(client)
 		return jobs.Run(ctx, client)
+	case "sync", "reconcile", "replay", "prune-webhooks":
+		return runSyncCommand(ctx, pool, gitSync, args, out, logger)
 	case "migrate":
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()

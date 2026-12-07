@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/k1-end/merge-pipeline/internal/gitremote"
 	"github.com/k1-end/merge-pipeline/internal/platform/database/dbsql"
+	"github.com/k1-end/merge-pipeline/internal/platform/web"
 )
 
 type sourceInput struct {
@@ -46,12 +47,12 @@ func sourceJSON(row dbsql.GitSource) sourceView {
 }
 
 func (s *Catalog) listSources(c *gin.Context) {
-	page, ok := parsePagination(c)
+	page, ok := web.ParsePagination(c)
 	if !ok {
 		return
 	}
 	ctx := c.Request.Context()
-	rows, err := s.queries.ListGitSources(ctx, dbsql.ListGitSourcesParams{Limit: page.Size, Offset: page.offset()})
+	rows, err := s.queries.ListGitSources(ctx, dbsql.ListGitSourcesParams{Limit: page.Size, Offset: page.Offset()})
 	if err != nil {
 		fail(c, err)
 		return
