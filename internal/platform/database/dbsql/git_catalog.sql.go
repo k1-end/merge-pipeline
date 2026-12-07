@@ -7,6 +7,8 @@ package dbsql
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const countGitProjects = `-- name: CountGitProjects :one
@@ -33,8 +35,8 @@ func (q *Queries) CountGitSources(ctx context.Context) (int64, error) {
 
 const createGitProject = `-- name: CreateGitProject :one
 INSERT INTO git_projects (source_id, external_id, name, full_name, web_url, clone_url,
-    default_branch, is_active, auto_review_enabled, review_on_draft, auto_post_comments_enabled)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id, source_id, external_id, name, full_name, web_url, clone_url, default_branch, is_active, auto_review_enabled, review_on_draft, auto_post_comments_enabled, last_synced_at
+    default_branch, is_active, auto_review_enabled, review_on_draft, auto_post_comments_enabled, ai_provider_id)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id, source_id, external_id, name, full_name, web_url, clone_url, default_branch, is_active, auto_review_enabled, review_on_draft, auto_post_comments_enabled, last_synced_at, ai_provider_id
 `
 
 type CreateGitProjectParams struct {
@@ -49,6 +51,7 @@ type CreateGitProjectParams struct {
 	AutoReviewEnabled       bool
 	ReviewOnDraft           bool
 	AutoPostCommentsEnabled bool
+	AiProviderID            pgtype.Int8
 }
 
 func (q *Queries) CreateGitProject(ctx context.Context, arg CreateGitProjectParams) (GitProject, error) {
@@ -64,6 +67,7 @@ func (q *Queries) CreateGitProject(ctx context.Context, arg CreateGitProjectPara
 		arg.AutoReviewEnabled,
 		arg.ReviewOnDraft,
 		arg.AutoPostCommentsEnabled,
+		arg.AiProviderID,
 	)
 	var i GitProject
 	err := row.Scan(
@@ -80,6 +84,7 @@ func (q *Queries) CreateGitProject(ctx context.Context, arg CreateGitProjectPara
 		&i.ReviewOnDraft,
 		&i.AutoPostCommentsEnabled,
 		&i.LastSyncedAt,
+		&i.AiProviderID,
 	)
 	return i, err
 }
@@ -121,13 +126,15 @@ func (q *Queries) CreateGitSource(ctx context.Context, arg CreateGitSourceParams
 }
 
 const getGitProject = `-- name: GetGitProject :one
-SELECT git_projects.id, git_projects.source_id, git_projects.external_id, git_projects.name, git_projects.full_name, git_projects.web_url, git_projects.clone_url, git_projects.default_branch, git_projects.is_active, git_projects.auto_review_enabled, git_projects.review_on_draft, git_projects.auto_post_comments_enabled, git_projects.last_synced_at, git_sources.name AS source_name
-FROM git_projects JOIN git_sources ON git_sources.id = git_projects.source_id WHERE git_projects.id = $1
+SELECT git_projects.id, git_projects.source_id, git_projects.external_id, git_projects.name, git_projects.full_name, git_projects.web_url, git_projects.clone_url, git_projects.default_branch, git_projects.is_active, git_projects.auto_review_enabled, git_projects.review_on_draft, git_projects.auto_post_comments_enabled, git_projects.last_synced_at, git_projects.ai_provider_id, git_sources.name AS source_name, coalesce(ai_providers.name, '') AS provider_name
+FROM git_projects JOIN git_sources ON git_sources.id = git_projects.source_id
+LEFT JOIN ai_providers ON ai_providers.id = git_projects.ai_provider_id WHERE git_projects.id = $1
 `
 
 type GetGitProjectRow struct {
-	GitProject GitProject
-	SourceName string
+	GitProject   GitProject
+	SourceName   string
+	ProviderName string
 }
 
 func (q *Queries) GetGitProject(ctx context.Context, id int64) (GetGitProjectRow, error) {
@@ -147,7 +154,9 @@ func (q *Queries) GetGitProject(ctx context.Context, id int64) (GetGitProjectRow
 		&i.GitProject.ReviewOnDraft,
 		&i.GitProject.AutoPostCommentsEnabled,
 		&i.GitProject.LastSyncedAt,
+		&i.GitProject.AiProviderID,
 		&i.SourceName,
+		&i.ProviderName,
 	)
 	return i, err
 }
@@ -185,8 +194,9 @@ func (q *Queries) HasGitProjects(ctx context.Context, sourceID int64) (bool, err
 }
 
 const listGitProjects = `-- name: ListGitProjects :many
-SELECT git_projects.id, git_projects.source_id, git_projects.external_id, git_projects.name, git_projects.full_name, git_projects.web_url, git_projects.clone_url, git_projects.default_branch, git_projects.is_active, git_projects.auto_review_enabled, git_projects.review_on_draft, git_projects.auto_post_comments_enabled, git_projects.last_synced_at, git_sources.name AS source_name
+SELECT git_projects.id, git_projects.source_id, git_projects.external_id, git_projects.name, git_projects.full_name, git_projects.web_url, git_projects.clone_url, git_projects.default_branch, git_projects.is_active, git_projects.auto_review_enabled, git_projects.review_on_draft, git_projects.auto_post_comments_enabled, git_projects.last_synced_at, git_projects.ai_provider_id, git_sources.name AS source_name, coalesce(ai_providers.name, '') AS provider_name
 FROM git_projects JOIN git_sources ON git_sources.id = git_projects.source_id
+LEFT JOIN ai_providers ON ai_providers.id = git_projects.ai_provider_id
 ORDER BY git_projects.full_name, git_projects.id LIMIT $1 OFFSET $2
 `
 
@@ -196,8 +206,9 @@ type ListGitProjectsParams struct {
 }
 
 type ListGitProjectsRow struct {
-	GitProject GitProject
-	SourceName string
+	GitProject   GitProject
+	SourceName   string
+	ProviderName string
 }
 
 func (q *Queries) ListGitProjects(ctx context.Context, arg ListGitProjectsParams) ([]ListGitProjectsRow, error) {
@@ -223,7 +234,9 @@ func (q *Queries) ListGitProjects(ctx context.Context, arg ListGitProjectsParams
 			&i.GitProject.ReviewOnDraft,
 			&i.GitProject.AutoPostCommentsEnabled,
 			&i.GitProject.LastSyncedAt,
+			&i.GitProject.AiProviderID,
 			&i.SourceName,
+			&i.ProviderName,
 		); err != nil {
 			return nil, err
 		}
@@ -288,7 +301,7 @@ func (q *Queries) ListGitSources(ctx context.Context, arg ListGitSourcesParams) 
 }
 
 const lockGitProject = `-- name: LockGitProject :one
-SELECT id, source_id, external_id, name, full_name, web_url, clone_url, default_branch, is_active, auto_review_enabled, review_on_draft, auto_post_comments_enabled, last_synced_at FROM git_projects WHERE id = $1 FOR UPDATE
+SELECT id, source_id, external_id, name, full_name, web_url, clone_url, default_branch, is_active, auto_review_enabled, review_on_draft, auto_post_comments_enabled, last_synced_at, ai_provider_id FROM git_projects WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockGitProject(ctx context.Context, id int64) (GitProject, error) {
@@ -308,6 +321,7 @@ func (q *Queries) LockGitProject(ctx context.Context, id int64) (GitProject, err
 		&i.ReviewOnDraft,
 		&i.AutoPostCommentsEnabled,
 		&i.LastSyncedAt,
+		&i.AiProviderID,
 	)
 	return i, err
 }
@@ -336,7 +350,7 @@ func (q *Queries) LockGitSource(ctx context.Context, id int64) (GitSource, error
 const updateGitProject = `-- name: UpdateGitProject :one
 UPDATE git_projects SET name = $2, full_name = $3, web_url = $4, clone_url = $5,
 default_branch = $6, is_active = $7, auto_review_enabled = $8, review_on_draft = $9,
-auto_post_comments_enabled = $10 WHERE id = $1 RETURNING id, source_id, external_id, name, full_name, web_url, clone_url, default_branch, is_active, auto_review_enabled, review_on_draft, auto_post_comments_enabled, last_synced_at
+ auto_post_comments_enabled = $10, ai_provider_id = $11 WHERE id = $1 RETURNING id, source_id, external_id, name, full_name, web_url, clone_url, default_branch, is_active, auto_review_enabled, review_on_draft, auto_post_comments_enabled, last_synced_at, ai_provider_id
 `
 
 type UpdateGitProjectParams struct {
@@ -350,6 +364,7 @@ type UpdateGitProjectParams struct {
 	AutoReviewEnabled       bool
 	ReviewOnDraft           bool
 	AutoPostCommentsEnabled bool
+	AiProviderID            pgtype.Int8
 }
 
 func (q *Queries) UpdateGitProject(ctx context.Context, arg UpdateGitProjectParams) (GitProject, error) {
@@ -364,6 +379,7 @@ func (q *Queries) UpdateGitProject(ctx context.Context, arg UpdateGitProjectPara
 		arg.AutoReviewEnabled,
 		arg.ReviewOnDraft,
 		arg.AutoPostCommentsEnabled,
+		arg.AiProviderID,
 	)
 	var i GitProject
 	err := row.Scan(
@@ -380,6 +396,7 @@ func (q *Queries) UpdateGitProject(ctx context.Context, arg UpdateGitProjectPara
 		&i.ReviewOnDraft,
 		&i.AutoPostCommentsEnabled,
 		&i.LastSyncedAt,
+		&i.AiProviderID,
 	)
 	return i, err
 }

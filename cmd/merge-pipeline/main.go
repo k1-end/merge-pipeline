@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"os/signal"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
+	"github.com/k1-end/merge-pipeline/internal/ai"
 	"github.com/k1-end/merge-pipeline/internal/gitcatalog"
 	"github.com/k1-end/merge-pipeline/internal/gitremote"
 	"github.com/k1-end/merge-pipeline/internal/gitsync"
@@ -23,6 +25,7 @@ import (
 	"github.com/k1-end/merge-pipeline/internal/platform/secrets"
 	"github.com/k1-end/merge-pipeline/internal/platform/web"
 	"github.com/k1-end/merge-pipeline/internal/queueui"
+	"github.com/k1-end/merge-pipeline/internal/reviews"
 	"github.com/k1-end/merge-pipeline/internal/staff"
 )
 
@@ -69,6 +72,8 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 
 	var catalog *gitcatalog.Catalog
 	var gitSync *gitsync.Service
+	var aiProviders *ai.Service
+	var reviewService *reviews.Service
 	if command == "web" || command == "worker" || command == "reconcile" || command == "replay" {
 		box, err := secrets.New(os.Getenv("MERGE_PIPELINE_ENCRYPTION_KEY"))
 		if err != nil {
@@ -80,6 +85,21 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 		}
 		catalog = gitcatalog.New(pool, box, transport)
 		gitSync = gitsync.New(pool, catalog, nil)
+		if command == "web" || command == "worker" {
+			aiTransport, err := gitremote.NewTransport(os.Getenv("MERGE_PIPELINE_AI_PRIVATE_ENDPOINTS"))
+			if err != nil {
+				return errors.New("MERGE_PIPELINE_AI_PRIVATE_ENDPOINTS must contain HTTPS origin=CIDR entries")
+			}
+			budget := 10.0
+			if value := os.Getenv("MERGE_PIPELINE_REVIEW_BUDGET_USD"); value != "" {
+				budget, err = strconv.ParseFloat(value, 64)
+				if err != nil || math.IsNaN(budget) || math.IsInf(budget, 0) || budget < 0 {
+					return errors.New("MERGE_PIPELINE_REVIEW_BUDGET_USD must be a nonnegative finite number")
+				}
+			}
+			aiProviders = ai.New(pool, box, aiTransport, budget)
+			reviewService = reviews.New(pool, aiProviders, nil)
+		}
 	}
 
 	switch command {
@@ -113,6 +133,8 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 		queueui.Mount(router, auth, ui)
 		api := auth.Register(router)
 		catalog.Register(api, client)
+		aiProviders.Register(api)
+		reviewService.Register(api, client)
 		gitSync.Register(api, client)
 		gitSync.RegisterWebhooks(router, client)
 		logger.Info("starting HTTP server", "address", addr)
@@ -121,6 +143,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 		workers := jobs.NewWorkers()
 		catalog.RegisterWorkers(workers, gitsync.EnqueueDiscovered)
 		gitSync.RegisterWorkers(workers)
+		reviewService.RegisterWorkers(workers)
 		client, err := jobs.NewClient(pool, workers, logger)
 		if err != nil {
 			return err

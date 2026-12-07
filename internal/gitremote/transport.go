@@ -82,6 +82,16 @@ func NewTransport(approvals string) (*Transport, error) {
 	return t, nil
 }
 
+// BoundHTTPClient validates the configured HTTPS base and binds all dials to
+// its exact origin. Callers use the returned base when building requests.
+func (t *Transport) BoundHTTPClient(base string) (*url.URL, *http.Client, error) {
+	origin, err := Endpoint(base)
+	if err != nil {
+		return nil, nil, err
+	}
+	return origin, t.httpClient(origin), nil
+}
+
 func (t *Transport) httpClient(origin *url.URL) *http.Client {
 	dialer := net.Dialer{Timeout: 5 * time.Second}
 	transport := &http.Transport{

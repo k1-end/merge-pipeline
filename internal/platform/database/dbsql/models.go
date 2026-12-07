@@ -8,6 +8,24 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type AiProvider struct {
+	ID                   int64
+	Name                 string
+	ProviderType         string
+	ApiBaseUrl           string
+	ApiKey               []byte
+	ModelName            string
+	MaxTokensPerRequest  int32
+	Temperature          float64
+	InputCostPerMillion  float64
+	OutputCostPerMillion float64
+	SystemPrompt         string
+	ReviewPromptTemplate string
+	IsActive             bool
+	IsDefault            bool
+	ConfigVersion        int64
+}
+
 type AppUser struct {
 	ID           int64
 	Email        string
@@ -61,6 +79,52 @@ type GitProject struct {
 	ReviewOnDraft           bool
 	AutoPostCommentsEnabled bool
 	LastSyncedAt            pgtype.Timestamptz
+	AiProviderID            pgtype.Int8
+}
+
+type GitReview struct {
+	ID              int64
+	MergeRequestID  int64
+	RevisionID      int64
+	ProviderID      int64
+	ProviderVersion int64
+	ProviderName    string
+	Model           string
+	InputPrice      float64
+	OutputPrice     float64
+	JobID           pgtype.Int8
+	Automatic       bool
+	Status          string
+	Attempt         int32
+	InputTokens     int32
+	OutputTokens    int32
+	DurationMs      int64
+	CostUsd         float64
+	Summary         string
+	ErrorMessage    pgtype.Text
+	CreatedAt       pgtype.Timestamptz
+	CompletedAt     pgtype.Timestamptz
+}
+
+type GitReviewFinding struct {
+	ID                int64
+	ReviewID          int64
+	FilePath          string
+	LineNumber        pgtype.Int4
+	Side              string
+	CommentType       string
+	Severity          string
+	Content           string
+	PublicationStatus string
+	PublicationError  pgtype.Text
+	Resolved          bool
+}
+
+type GitReviewLog struct {
+	Sequence int64
+	ReviewID int64
+	Stream   string
+	Text     string
 }
 
 type GitRevision struct {

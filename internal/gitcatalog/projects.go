@@ -2,31 +2,34 @@ package gitcatalog
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/k1-end/merge-pipeline/internal/gitremote"
 	"github.com/k1-end/merge-pipeline/internal/platform/database/dbsql"
 	"github.com/k1-end/merge-pipeline/internal/platform/web"
 )
 
 type projectInput struct {
-	SourceID      *string `json:"source_id"`
-	ExternalID    *string `json:"external_id"`
-	Name          *string `json:"name"`
-	FullName      *string `json:"full_name"`
-	WebURL        *string `json:"web_url"`
-	CloneURL      *string `json:"clone_url"`
-	DefaultBranch *string `json:"default_branch"`
-	ProviderID    *string `json:"ai_provider_id"`
-	Active        *bool   `json:"is_active"`
-	AutoReview    *bool   `json:"auto_review_enabled"`
-	ReviewDrafts  *bool   `json:"review_on_draft"`
-	AutoPublish   *bool   `json:"auto_post_comments_enabled"`
+	SourceID      *string         `json:"source_id"`
+	ExternalID    *string         `json:"external_id"`
+	Name          *string         `json:"name"`
+	FullName      *string         `json:"full_name"`
+	WebURL        *string         `json:"web_url"`
+	CloneURL      *string         `json:"clone_url"`
+	DefaultBranch *string         `json:"default_branch"`
+	ProviderID    json.RawMessage `json:"ai_provider_id"`
+	Active        *bool           `json:"is_active"`
+	AutoReview    *bool           `json:"auto_review_enabled"`
+	ReviewDrafts  *bool           `json:"review_on_draft"`
+	AutoPublish   *bool           `json:"auto_post_comments_enabled"`
 }
 
 type projectView struct {
@@ -50,12 +53,16 @@ type projectView struct {
 	LastSynced    *time.Time `json:"last_synced_at"`
 }
 
-func projectJSON(row dbsql.GitProject, source string) projectView {
+func projectJSON(row dbsql.GitProject, source, provider string) projectView {
 	view := projectView{
 		ID: row.ID, SourceID: row.SourceID, Source: source, ExternalID: row.ExternalID,
 		Name: row.Name, FullName: row.FullName, WebURL: row.WebUrl, CloneURL: row.CloneUrl,
 		DefaultBranch: row.DefaultBranch, Active: row.IsActive, AutoReview: row.AutoReviewEnabled,
 		ReviewDrafts: row.ReviewOnDraft, AutoPublish: row.AutoPostCommentsEnabled, CacheStatus: "missing",
+	}
+	if row.AiProviderID.Valid {
+		id := strconv.FormatInt(row.AiProviderID.Int64, 10)
+		view.ProviderID, view.Provider = &id, &provider
 	}
 	if row.LastSyncedAt.Valid {
 		timestamp := row.LastSyncedAt.Time.UTC()
@@ -82,7 +89,7 @@ func (s *Catalog) listProjects(c *gin.Context) {
 	}
 	items := make([]projectView, 0, len(rows))
 	for _, row := range rows {
-		items = append(items, projectJSON(row.GitProject, row.SourceName))
+		items = append(items, projectJSON(row.GitProject, row.SourceName, row.ProviderName))
 	}
 	c.JSON(http.StatusOK, gin.H{"items": items, "page": page})
 }
@@ -97,7 +104,7 @@ func (s *Catalog) getProject(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, projectJSON(row.GitProject, row.SourceName))
+	c.JSON(http.StatusOK, projectJSON(row.GitProject, row.SourceName, row.ProviderName))
 }
 
 func (s *Catalog) createProject(c *gin.Context) { s.saveProject(c, 0) }
@@ -110,7 +117,7 @@ func (s *Catalog) editProject(c *gin.Context) {
 }
 
 func (s *Catalog) saveProject(c *gin.Context, id int64) {
-	input, ok := readJSON[projectInput](c)
+	input, ok := web.ReadJSON[projectInput](c)
 	if !ok {
 		return
 	}
@@ -145,6 +152,17 @@ func (s *Catalog) saveProject(c *gin.Context, id int64) {
 }
 
 func persistProject(ctx context.Context, q *dbsql.Queries, row dbsql.GitProject) (projectView, error) {
+	var provider string
+	if row.AiProviderID.Valid {
+		selected, err := q.GetAIProvider(ctx, row.AiProviderID.Int64)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return projectView{}, invalidFields{"ai_provider_id": "Select an existing AI provider."}
+		}
+		if err != nil {
+			return projectView{}, err
+		}
+		provider = selected.Name
+	}
 	if row.ID == 0 {
 		// Prevent a concurrent source rebind from changing what the new ID identifies.
 		source, err := q.LockGitSource(ctx, row.SourceID)
@@ -158,20 +176,20 @@ func persistProject(ctx context.Context, q *dbsql.Queries, row dbsql.GitProject)
 			SourceID: row.SourceID, ExternalID: row.ExternalID, Name: row.Name, FullName: row.FullName,
 			WebUrl: row.WebUrl, CloneUrl: row.CloneUrl, DefaultBranch: row.DefaultBranch, IsActive: row.IsActive,
 			AutoReviewEnabled: row.AutoReviewEnabled, ReviewOnDraft: row.ReviewOnDraft,
-			AutoPostCommentsEnabled: row.AutoPostCommentsEnabled,
+			AutoPostCommentsEnabled: row.AutoPostCommentsEnabled, AiProviderID: row.AiProviderID,
 		})
-		return projectJSON(created, source.Name), err
+		return projectJSON(created, source.Name, provider), err
 	}
 	_, err := q.UpdateGitProject(ctx, dbsql.UpdateGitProjectParams{
 		ID: row.ID, Name: row.Name, FullName: row.FullName, WebUrl: row.WebUrl, CloneUrl: row.CloneUrl,
 		DefaultBranch: row.DefaultBranch, IsActive: row.IsActive, AutoReviewEnabled: row.AutoReviewEnabled,
-		ReviewOnDraft: row.ReviewOnDraft, AutoPostCommentsEnabled: row.AutoPostCommentsEnabled,
+		ReviewOnDraft: row.ReviewOnDraft, AutoPostCommentsEnabled: row.AutoPostCommentsEnabled, AiProviderID: row.AiProviderID,
 	})
 	if err != nil {
 		return projectView{}, err
 	}
 	updated, err := q.GetGitProject(ctx, row.ID)
-	return projectJSON(updated.GitProject, updated.SourceName), err
+	return projectJSON(updated.GitProject, updated.SourceName, updated.ProviderName), err
 }
 
 func (input projectInput) apply(row dbsql.GitProject) (dbsql.GitProject, error) {
@@ -222,8 +240,17 @@ func (input projectInput) apply(row dbsql.GitProject) (dbsql.GitProject, error) 
 			fields[field] = "Use an HTTP(S) URL without credentials, query, or fragment."
 		}
 	}
-	if input.ProviderID != nil && *input.ProviderID != "" {
-		fields["ai_provider_id"] = "AI provider binding is not available yet."
+	if input.ProviderID != nil {
+		var value *string
+		if json.Unmarshal(input.ProviderID, &value) != nil {
+			fields["ai_provider_id"] = "Use a decimal ID or null."
+		} else if value == nil || *value == "" {
+			row.AiProviderID = pgtype.Int8{}
+		} else if id, ok := positiveID(*value); ok {
+			row.AiProviderID = pgtype.Int8{Int64: id, Valid: true}
+		} else {
+			fields["ai_provider_id"] = "Use a decimal ID or null."
+		}
 	}
 	if len(fields) != 0 {
 		return row, fields

@@ -193,7 +193,7 @@ func (q *Queries) ListGitSyncLogs(ctx context.Context, arg ListGitSyncLogsParams
 }
 
 const listSyncProjects = `-- name: ListSyncProjects :many
-SELECT git_projects.id, git_projects.source_id, git_projects.external_id, git_projects.name, git_projects.full_name, git_projects.web_url, git_projects.clone_url, git_projects.default_branch, git_projects.is_active, git_projects.auto_review_enabled, git_projects.review_on_draft, git_projects.auto_post_comments_enabled, git_projects.last_synced_at, git_sources.id, git_sources.name, git_sources.source_type, git_sources.base_url, git_sources.access_token, git_sources.webhook_secret, git_sources.is_active, git_sources.sync_enabled, git_sources.connection_version
+SELECT git_projects.id, git_projects.source_id, git_projects.external_id, git_projects.name, git_projects.full_name, git_projects.web_url, git_projects.clone_url, git_projects.default_branch, git_projects.is_active, git_projects.auto_review_enabled, git_projects.review_on_draft, git_projects.auto_post_comments_enabled, git_projects.last_synced_at, git_projects.ai_provider_id, git_sources.id, git_sources.name, git_sources.source_type, git_sources.base_url, git_sources.access_token, git_sources.webhook_secret, git_sources.is_active, git_sources.sync_enabled, git_sources.connection_version
 FROM git_projects JOIN git_sources ON git_sources.id = git_projects.source_id
 WHERE git_projects.is_active AND git_sources.is_active
     AND (NOT $1::boolean OR git_sources.sync_enabled)
@@ -236,6 +236,7 @@ func (q *Queries) ListSyncProjects(ctx context.Context, arg ListSyncProjectsPara
 			&i.GitProject.ReviewOnDraft,
 			&i.GitProject.AutoPostCommentsEnabled,
 			&i.GitProject.LastSyncedAt,
+			&i.GitProject.AiProviderID,
 			&i.GitSource.ID,
 			&i.GitSource.Name,
 			&i.GitSource.SourceType,

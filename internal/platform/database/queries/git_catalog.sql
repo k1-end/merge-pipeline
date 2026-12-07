@@ -27,8 +27,8 @@ SELECT EXISTS(SELECT 1 FROM git_projects WHERE source_id = $1);
 
 -- name: CreateGitProject :one
 INSERT INTO git_projects (source_id, external_id, name, full_name, web_url, clone_url,
-    default_branch, is_active, auto_review_enabled, review_on_draft, auto_post_comments_enabled)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *;
+    default_branch, is_active, auto_review_enabled, review_on_draft, auto_post_comments_enabled, ai_provider_id)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *;
 
 -- name: UpsertDiscoveredGitProject :one
 INSERT INTO git_projects (source_id, external_id, name, full_name, web_url, clone_url, default_branch)
@@ -43,17 +43,19 @@ RETURNING id, is_active;
 SELECT * FROM git_projects WHERE id = $1 FOR UPDATE;
 
 -- name: GetGitProject :one
-SELECT sqlc.embed(git_projects), git_sources.name AS source_name
-FROM git_projects JOIN git_sources ON git_sources.id = git_projects.source_id WHERE git_projects.id = $1;
+SELECT sqlc.embed(git_projects), git_sources.name AS source_name, coalesce(ai_providers.name, '') AS provider_name
+FROM git_projects JOIN git_sources ON git_sources.id = git_projects.source_id
+LEFT JOIN ai_providers ON ai_providers.id = git_projects.ai_provider_id WHERE git_projects.id = $1;
 
 -- name: UpdateGitProject :one
 UPDATE git_projects SET name = $2, full_name = $3, web_url = $4, clone_url = $5,
 default_branch = $6, is_active = $7, auto_review_enabled = $8, review_on_draft = $9,
-auto_post_comments_enabled = $10 WHERE id = $1 RETURNING *;
+ auto_post_comments_enabled = $10, ai_provider_id = $11 WHERE id = $1 RETURNING *;
 
 -- name: ListGitProjects :many
-SELECT sqlc.embed(git_projects), git_sources.name AS source_name
+SELECT sqlc.embed(git_projects), git_sources.name AS source_name, coalesce(ai_providers.name, '') AS provider_name
 FROM git_projects JOIN git_sources ON git_sources.id = git_projects.source_id
+LEFT JOIN ai_providers ON ai_providers.id = git_projects.ai_provider_id
 ORDER BY git_projects.full_name, git_projects.id LIMIT $1 OFFSET $2;
 
 -- name: CountGitProjects :one

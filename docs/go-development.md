@@ -15,6 +15,8 @@ merge-pipeline prune-webhooks
 
 `sync` queues work; `reconcile` and `replay` run synchronously. Replay accepts windows of up to 30 days, scans all request states, and can be rerun if any project fails. Replay refreshes known open discussions even when the provider's request timestamp did not change. Use provider redelivery for discussion-only events on already closed requests that do not appear in the window.
 
+For an S4a manual review, configure an active OpenAI-compatible provider and bind it to the project or make it the default. `POST /api/v1/merge-requests/{id}/review` queues a review of the already imported revision. The review detail and execution log APIs show the result. For a private HTTPS AI endpoint, configure `MERGE_PIPELINE_AI_PRIVATE_ENDPOINTS` using the same `origin=CIDR` syntax as Git; the two approvals are independent. The estimated per-request cost limit is `MERGE_PIPELINE_REVIEW_BUDGET_USD` (default 10).
+
 ## Start the isolated stack
 
 ```sh

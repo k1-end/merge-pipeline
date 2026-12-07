@@ -1,10 +1,7 @@
 package gitcatalog
 
 import (
-	"encoding/json"
 	"errors"
-	"io"
-	"mime"
 	"net/http"
 	"strconv"
 
@@ -86,31 +83,6 @@ func id(c *gin.Context) (int64, bool) {
 func positiveID(value string) (int64, bool) {
 	id, err := strconv.ParseInt(value, 10, 64)
 	return id, err == nil && id > 0 && strconv.FormatInt(id, 10) == value
-}
-
-func readJSON[T any](c *gin.Context) (*T, bool) {
-	media, _, _ := mime.ParseMediaType(c.GetHeader("Content-Type"))
-	if media != "application/json" {
-		web.Fail(c, http.StatusUnsupportedMediaType, "unsupported_media_type", "Send an application/json request body.")
-		return nil, false
-	}
-	var input *T
-	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10))
-	decoder.DisallowUnknownFields()
-	err := decoder.Decode(&input)
-	if err == nil && input != nil {
-		err = decoder.Decode(new(json.RawMessage))
-		if errors.Is(err, io.EOF) {
-			return input, true
-		}
-	}
-	var tooLarge *http.MaxBytesError
-	if errors.As(err, &tooLarge) {
-		web.Fail(c, http.StatusRequestEntityTooLarge, "body_too_large", "The request body is too large.")
-	} else {
-		web.Fail(c, http.StatusBadRequest, "invalid_json", "Send a single JSON object with supported fields.")
-	}
-	return nil, false
 }
 
 func set[T any](target *T, value *T) {

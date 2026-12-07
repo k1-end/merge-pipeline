@@ -96,7 +96,7 @@ func (s *Catalog) editSource(c *gin.Context) {
 }
 
 func (s *Catalog) saveSource(c *gin.Context, id int64) {
-	input, ok := readJSON[sourceInput](c)
+	input, ok := web.ReadJSON[sourceInput](c)
 	if !ok {
 		return
 	}

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/k1-end/merge-pipeline/internal/ai"
 	"github.com/k1-end/merge-pipeline/internal/gitcatalog"
 	"github.com/k1-end/merge-pipeline/internal/gitremote"
 	"github.com/k1-end/merge-pipeline/internal/gitsync"
@@ -30,6 +31,7 @@ import (
 	"github.com/k1-end/merge-pipeline/internal/platform/jobs"
 	"github.com/k1-end/merge-pipeline/internal/platform/secrets"
 	"github.com/k1-end/merge-pipeline/internal/platform/web"
+	"github.com/k1-end/merge-pipeline/internal/reviews"
 	"github.com/k1-end/merge-pipeline/internal/staff"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
@@ -77,10 +79,28 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 		EXECUTE FUNCTION fail_fixture_delivery_commit();`); err != nil {
 		t.Fatal(err)
 	}
-	const apiToken, hookSecret = "fixture-api-token", "fixture-hook-secret"
+	const apiToken, hookSecret, aiKey = "fixture-api-token", "fixture-hook-secret", "fixture-ai-key"
 	base, head, start := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	var githubClosed, commentDeleted atomic.Bool
+	var aiStatus atomic.Int32
+	aiStatus.Store(http.StatusServiceUnavailable)
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ai/v1/chat/completions" {
+			if r.Header.Get("Authorization") != "Bearer "+aiKey {
+				t.Error("AI provider did not receive its bound credential")
+			}
+			body, err := io.ReadAll(r.Body)
+			if err != nil || !strings.Contains(string(body), "settings.go") || !strings.Contains(string(body), "review-model") {
+				t.Error("review did not include the pinned file and configured model")
+			}
+			if status := int(aiStatus.Load()); status != http.StatusOK {
+				http.Error(w, aiKey, status)
+				return
+			}
+			result := fmt.Sprintf(`{"summary":"One finding. %s","findings":[{"file":"settings.go","line":1,"side":"new","type":"bug","severity":"medium","message":"Validate before use."}]}`, aiKey)
+			fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}],"usage":{"prompt_tokens":400,"completion_tokens":120}}`, result)
+			return
+		}
 		if r.Header.Get("Authorization") != "Bearer "+apiToken {
 			t.Error("fake Git provider did not receive expected authorization")
 		}
@@ -156,6 +176,8 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	catalog := gitcatalog.New(pool, box, transport)
+	providerService := ai.New(pool, box, transport, 10)
+	reviewService := reviews.New(pool, providerService, nil)
 	var failIntent atomic.Bool
 	failIntent.Store(true)
 	gitSync := gitsync.New(pool, catalog, func(ctx context.Context, tx pgx.Tx, _ dbsql.GitProject, _ dbsql.GitMergeRequest, revision dbsql.GitRevision) error {
@@ -174,6 +196,8 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	router := web.NewRouter(database.Readiness(pool))
 	api := auth.Register(router)
 	catalog.Register(api, queue)
+	providerService.Register(api)
+	reviewService.Register(api, queue)
 	gitSync.Register(api, queue)
 	gitSync.RegisterWebhooks(router, queue)
 	serve := func(method, path, body string, headers http.Header, cookies ...*http.Cookie) *httptest.ResponseRecorder {
@@ -195,7 +219,7 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 		if response.Code != want {
 			t.Fatalf("HTTP %d, want %d: %s", response.Code, want, response.Body)
 		}
-		if strings.Contains(response.Body.String(), apiToken) || strings.Contains(response.Body.String(), hookSecret) {
+		if strings.Contains(response.Body.String(), apiToken) || strings.Contains(response.Body.String(), hookSecret) || strings.Contains(response.Body.String(), aiKey) {
 			t.Fatal("HTTP response leaked a credential")
 		}
 		return response
@@ -264,6 +288,7 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	count("SELECT count(*) FROM river_job", 1)
 	workers := jobs.NewWorkers()
 	gitSync.RegisterWorkers(workers)
+	reviewService.RegisterWorkers(workers)
 	seen := make(chan int64, 4)
 	river.AddWorker(workers, fixtureRevisionWorker{seen: seen})
 	worker, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
@@ -416,6 +441,70 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	if deleted, err := gitSync.Prune(ctx); err != nil || deleted != 1 {
 		t.Fatalf("prune: %d: %v", deleted, err)
 	}
+	providerBody := fmt.Sprintf(`{"name":"Fixture AI","provider_type":"openai","api_base_url":%q,"api_key":%q,"model_name":"review-model","input_cost_per_million":10,"output_cost_per_million":10}`, upstream.URL+"/ai/v1", aiKey)
+	provider := check(serve("POST", "/api/v1/providers", providerBody, staffHeaders, cookies...), http.StatusCreated)
+	providerID := jsonString(t, provider, "id")
+	assertJSONFields(t, provider, `"has_api_key":true`)
+	projectPath := fmt.Sprintf("/api/v1/projects/%d", projectID)
+	project := check(serve("PATCH", projectPath, fmt.Sprintf(`{"ai_provider_id":%q}`, providerID), staffHeaders, cookies...), http.StatusOK)
+	assertJSONFields(t, project, `"provider":"Fixture AI"`)
+	requestID := jsonString(t, getDetail(9), "id")
+	reviewPath := "/api/v1/merge-requests/" + requestID + "/review"
+	check(serve("POST", reviewPath, "", nil, cookies...), http.StatusForbidden)
+	reserve := func() (int64, string) {
+		accepted := check(serve("POST", reviewPath, "", staffHeaders, cookies...), http.StatusAccepted)
+		id, err := strconv.ParseInt(jsonString(t, accepted, "job_id"), 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id, "/api/v1/reviews/" + jsonString(t, accepted, "review_id")
+	}
+	waitReview := func(id int64, state rivertype.JobState) {
+		t.Helper()
+		for {
+			select {
+			case event := <-events:
+				if event.Job.ID != id {
+					continue
+				}
+				if event.Job.State != state || strings.Contains(fmt.Sprint(event.Job.Errors), aiKey) || strings.Contains(string(event.Job.EncodedArgs), aiKey) {
+					t.Fatalf("unexpected review job: %d %s %v", id, event.Job.State, event.Job.Errors)
+				}
+				return
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		}
+	}
+	actionID, detailPath := reserve()
+	check(serve("POST", reviewPath, "", staffHeaders, cookies...), http.StatusConflict)
+	waitReview(actionID, rivertype.JobStateRetryable)
+	count("SELECT count(*) FROM git_review_findings", 0)
+	aiStatus.Store(http.StatusOK)
+	if _, err := worker.JobRetry(ctx, actionID); err != nil {
+		t.Fatal(err)
+	}
+	waitReview(actionID, rivertype.JobStateCompleted)
+	assertJSONFields(t, check(serve("GET", detailPath, "", staffHeaders, cookies...), http.StatusOK), `"status":"completed"`, `"input_tokens":400`, `"cost_usd":0.0052`, `"file_path":"settings.go"`, `"summary":"One finding. [redacted]"`)
+	logs := check(serve("GET", detailPath+"/execution-log", "", staffHeaders, cookies...), http.StatusOK)
+	assertJSONFields(t, logs, `AI provider returned HTTP 503.`, `Review completed.`)
+	if strings.Index(logs.Body.String(), "AI provider returned HTTP 503.") > strings.Index(logs.Body.String(), "Review completed.") {
+		t.Fatal("logs out of order")
+	}
+	aiStatus.Store(http.StatusUnauthorized)
+	actionID, detailPath = reserve()
+	waitReview(actionID, rivertype.JobStateCancelled)
+	assertJSONFields(t, check(serve("GET", detailPath, "", staffHeaders, cookies...), http.StatusOK), `"status":"failed"`, `AI provider returned HTTP 401.`)
+	aiStatus.Store(http.StatusServiceUnavailable)
+	actionID, detailPath = reserve()
+	for range 2 {
+		waitReview(actionID, rivertype.JobStateRetryable)
+		if _, err := worker.JobRetry(ctx, actionID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitReview(actionID, rivertype.JobStateDiscarded)
+	assertJSONFields(t, check(serve("GET", detailPath, "", staffHeaders, cookies...), http.StatusOK), `"status":"failed"`, `AI provider returned HTTP 503.`)
 }
 
 type webhookFixture struct {
