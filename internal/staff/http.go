@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -40,16 +41,26 @@ func privateResponse(c *gin.Context) {
 // RequireStaff checks current privileges on each request, including when used
 // outside the application API. It must run before CSRF checks or a handler.
 func (s *Service) RequireStaff(c *gin.Context) {
+	s.requireStaff(c, false)
+}
+
+// RequireStaffPage redirects an anonymous browser back to its protected page
+// after sign-in; JSON endpoints and non-staff sessions keep their HTTP errors.
+func (s *Service) RequireStaffPage(c *gin.Context) {
+	s.requireStaff(c, true)
+}
+
+func (s *Service) requireStaff(c *gin.Context, page bool) {
 	privateResponse(c)
 	token := requestToken(c.Request, s.cookieName(sessionCookie))
 	if token == "" {
-		web.Fail(c, http.StatusUnauthorized, "unauthorized", "Sign in to continue.")
+		requireSignIn(c, page)
 		return
 	}
 	row, err := s.queries.CurrentStaffSession(c.Request.Context(), digest(token))
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		web.Fail(c, http.StatusUnauthorized, "unauthorized", "Sign in to continue.")
+		requireSignIn(c, page)
 	case err != nil:
 		s.unavailable(c, "lookup")
 	case !row.IsStaff:
@@ -57,6 +68,16 @@ func (s *Service) RequireStaff(c *gin.Context) {
 	default:
 		c.Set(contextKey, session{token: token, user: User{ID: row.ID, Email: row.Email, Name: row.Name}})
 	}
+}
+
+func requireSignIn(c *gin.Context, page bool) {
+	if page {
+		target := url.Values{"next": {c.Request.URL.RequestURI()}}
+		c.Redirect(http.StatusSeeOther, "/admin/login?"+target.Encode())
+		c.Abort()
+		return
+	}
+	web.Fail(c, http.StatusUnauthorized, "unauthorized", "Sign in to continue.")
 }
 
 // CurrentUser provides the authenticated actor to feature handlers, without

@@ -40,7 +40,12 @@ func Mount(router *gin.Engine, auth *staff.Service, ui http.Handler) {
 		if requestPath != Prefix && !strings.HasPrefix(requestPath, Prefix+"/") {
 			return
 		}
-		auth.RequireStaff(c)
+		suffix := strings.TrimPrefix(requestPath, Prefix)
+		if c.Request.Method == http.MethodGet && c.GetHeader("Sec-Fetch-Mode") == "navigate" && browserPath(suffix) {
+			auth.RequireStaffPage(c)
+		} else {
+			auth.RequireStaff(c)
+		}
 		if c.IsAborted() {
 			return
 		}
@@ -61,6 +66,16 @@ func Mount(router *gin.Engine, auth *staff.Service, ui http.Handler) {
 		c.Abort()
 		ui.ServeHTTP(c.Writer, c.Request)
 	})
+}
+
+func browserPath(suffix string) bool {
+	section, _, _ := strings.Cut(strings.TrimPrefix(suffix, "/"), "/")
+	switch section {
+	case "", "jobs", "queues", "settings", "about":
+		return path.Ext(suffix) == ""
+	default:
+		return false
+	}
 }
 
 // Keep the pinned upstream handler's SPA fallback away from unknown APIs and

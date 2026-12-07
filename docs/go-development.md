@@ -1,6 +1,6 @@
 # Go port development
 
-The Go stack supports staff sessions, read-only queue inspection, Git source and project setup, merge request and discussion imports, and scheduled sync through S3b.2 of the [Go port plan](../plans/go-port.md). Keep using Laravel for the dashboard, production webhook intake, and reviews. Do not mount Laravel volumes, reuse its database credentials, or repoint its webhooks.
+The Go stack includes the React staff dashboard, Git source and project management, merge request sync, reviews, and fenced upstream writes. It runs against fresh PostgreSQL alongside Laravel while the [Go port plan](../plans/go-port.md) release and cutover gates are verified. Use separate volumes, database credentials, and disposable webhook targets.
 
 For development webhook tests, configure the source's webhook secret and an active project in the Go stack. A `202` response means the delivery and its River job are committed; use the returned `job_id` in the queue UI to check import status. GitLab returns revision SHAs alongside the diff. GitHub's pull-request file endpoint is live, so the importer checks the revision and file count before and after reading it and rejects detectable changes or truncation. GitHub's endpoint does not provide an immutable snapshot token.
 
@@ -11,6 +11,7 @@ merge-pipeline sync [--stale]
 merge-pipeline reconcile [PROJECT_ID] [--dry-run]
 merge-pipeline replay --from 2026-05-01T09:00:00Z --through 2026-05-01T10:00:00Z
 merge-pipeline prune-webhooks
+merge-pipeline size-backfill [--force]
 ```
 
 `sync` queues work; `reconcile` and `replay` run synchronously. Replay accepts windows of up to 30 days, scans all request states, and can be rerun if any project fails. Replay refreshes known open discussions even when the provider's request timestamp did not change. Use provider redelivery for discussion-only events on already closed requests that do not appear in the window.
@@ -56,7 +57,7 @@ docker compose --env-file .env.go -f compose.go.yaml exec web \
 
 The command accepts a password without echoing it. For automation, pass `--password-stdin` before the email and pipe one password from your secret manager; never put the password in arguments. Passwords must contain at least 12 characters and at most 72 UTF-8 bytes. Staff records are new and do not reuse Laravel credentials.
 
-The browser login screen is part of S7. Until then, sign in via a same-origin client using the [API contract and fixtures](api/v1/contract.md). Staff sessions expire after 12 hours and are revoked on logout or rotation. The binary defaults to Secure, HttpOnly `__Host-` cookies; the loopback development stack opts out of Secure so plain HTTP can work. Set `MERGE_PIPELINE_GO_SECURE_COOKIES=true` when using the stack behind a TLS ingress, or retain the binary's secure default outside Compose. The full River UI at `/admin/queues/` requires a current staff session; its mutation methods are disabled.
+Open `/dashboard` and sign in. Staff sessions expire after 12 hours and are revoked on logout or rotation. The binary defaults to Secure, HttpOnly `__Host-` cookies; the loopback development stack opts out of Secure so plain HTTP can work. Set `MERGE_PIPELINE_GO_SECURE_COOKIES=true` when using the stack behind a TLS ingress, or retain the binary's secure default outside Compose. The full River UI at `/admin/queues/` requires a current staff session; its mutation methods are disabled.
 
 Sign-in is limited to five attempts per email and peer IP per minute, and 30 per peer IP across all emails. The development stack does not trust forwarded IP headers. Traffic through an unconfigured reverse proxy shares that proxy's rate limit.
 
@@ -66,13 +67,13 @@ Web and worker share the same deployment encryption key. Keep it with the deploy
 
 Enter the Git API base URL, such as `https://api.github.com` or `https://gitlab.example.com/api/v4`. Install the Git server's issuing CA in the web and worker trust stores when using an internal CA. To allow a self-managed server on a private network, set `MERGE_PIPELINE_GIT_PRIVATE_ENDPOINTS` to the exact HTTPS origin and the approved CIDR, such as `https://gitlab.example.com=10.42.0.12/32`. Separate multiple approvals with commas; include a non-default port in the origin. An origin configured this way can only connect to its approved addresses. This applies to Git API connections. TLS certificate validation still applies, and Git API clients do not use proxy environment variables or follow redirects.
 
-Staff can test a source and queue project discovery through the API. Use River UI to inspect the discovery job by its returned ID while the application jobs API is still under development.
+Staff can test a source and queue project discovery from the dashboard. Inspect a queued operation from its link to the Jobs page or in River UI.
 
 ## Versions and checks
 
 - Go 1.26.4, PostgreSQL 18, Gin 1.12.0, pgx 5.13.0, Goose 3.27.0, River 0.51.2, and embedded River UI 0.23.0.
-- Regenerate checked-in queries from the repo root with `sqlc generate` using sqlc 1.30.0. App migrations are embedded in the binary; River applies its own migrations separately. Fresh migrations create a persistent installation namespace and leave upstream writes disabled; no remote mutations are implemented in the Go stack yet.
-- The worker runs one job per queue concurrently. Jobs default to three attempts and a 15-minute timeout, with River rescue after 20 minutes. The worker stops claiming jobs on shutdown, escalates to cancellation after 15 minutes, and has 15 seconds more to stop. Compose allows 16 minutes. S1 defines a 10-minute OpenCode deadline and a two-minute HTTP provider client timeout; provider execution is not wired yet.
+- Regenerate checked-in queries from the repo root with `sqlc generate` using sqlc 1.30.0. App migrations are embedded in the binary; River applies its own migrations separately. Fresh migrations create a persistent installation namespace and leave upstream writes disabled.
+- The worker runs one job per queue concurrently. Jobs default to three attempts and a 15-minute timeout, with River rescue after 20 minutes. The worker stops claiming jobs on shutdown, escalates to cancellation after 15 minutes, and has 15 seconds more to stop. Compose allows 16 minutes. OpenCode has a 10-minute deadline; the HTTP provider client times out after two minutes.
 
 Run against a disposable PostgreSQL server. `GO_TEST_DATABASE_URL` must identify a role with `CREATEDB` privileges; tests create and drop their own databases and do not use the referenced database as app storage.
 
@@ -86,3 +87,7 @@ GO_TEST_DATABASE_URL='postgres://postgres:integration-only@127.0.0.1:5432/merge_
 MERGE_PIPELINE_GO_DB_PASSWORD=compose-config-only MERGE_PIPELINE_ENCRYPTION_KEY="$(openssl rand -base64 32)" \
   docker compose -f compose.go.yaml config --quiet
 ```
+
+To serve the built dashboard with a host binary, run `npm ci` and `npm run build` in `web/`, then set `MERGE_PIPELINE_WEB_DIST` to the absolute `web/dist` path before starting the binary. For Vite development, point `GO_WEB_URL` at the local Go web process with secure cookies disabled on loopback and run `npm run dev` in `web/`.
+
+For the browser smoke, run `npx playwright install chromium` once from `web/`, then `npm run test:e2e` from that directory with `GO_TEST_DATABASE_URL` set. The test starts the Go web and worker, provisions a temporary PostgreSQL database, and cancels a real River review job using a local HTTPS model fixture.

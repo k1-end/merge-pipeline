@@ -165,6 +165,11 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 		gitSync.Register(api, client)
 		sizeLabels.Register(api, client)
 		gitSync.RegisterWebhooks(router, client)
+		if directory := os.Getenv("MERGE_PIPELINE_WEB_DIST"); directory != "" {
+			if err := web.MountDashboard(router, directory); err != nil {
+				return err
+			}
+		}
 		logger.Info("starting HTTP server", "address", addr)
 		return web.Run(ctx, addr, router)
 	case "worker":

@@ -1,6 +1,14 @@
 ARG GO_BUILDER_IMAGE=golang:1.26.4-alpine
 ARG GO_RUNTIME_IMAGE=debian:trixie-slim
 
+FROM node:24-alpine AS frontend
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web/index.html web/vite.config.js ./
+COPY web/src ./src
+RUN npm run build
+
 FROM ${GO_BUILDER_IMAGE} AS build
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -18,6 +26,8 @@ COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certifica
 ENTRYPOINT ["/usr/local/bin/merge-pipeline"]
 
 FROM runtime AS web
+COPY --from=frontend /web/dist /opt/merge-pipeline/web
+ENV MERGE_PIPELINE_WEB_DIST=/opt/merge-pipeline/web
 USER 10001:10001
 CMD ["web"]
 
