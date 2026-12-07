@@ -1,5 +1,7 @@
 # Merge Pipeline: final Go port plan
 
+**Final scope:** The owner chose a fresh Go installation and immediate removal of Laravel from the repository. Default Compose now runs Go and initializes PostgreSQL; no legacy data is imported. This replaces the Laravel handoff, seven-day coexistence, and retirement sequence below. The earlier milestone gates and rehearsal results are historical; hosted CI and real upstream checks were not recorded as passed. See the [current deployment guide](../docs/go-release.md) for a fresh deployment.
+
 **Goal:** Replace the Laravel deployment with a Go application while preserving the staff dashboard and review workflows. Start with a fresh database; do not import users, credentials, history, jobs, sessions, or repository caches.
 
 ## Decisions
@@ -13,7 +15,7 @@
 | Access | Staff-only local login with PostgreSQL-backed opaque sessions. Mount River UI read-only behind the same staff gate. Use secure cookies in production and CSRF protection for browser writes, including app-owned job controls. Webhooks use provider verification, not browser sessions. |
 | Deploy | Develop beside Laravel with a separate Compose project, database, volumes, and test webhooks. Replace the production Compose stack only after parity. Keep Git and OpenCode in the worker image; do not mount a developer home. |
 
-**Reference implementation:** [`README.md`](../README.md), [`routes/web.php`](../routes/web.php), [`routes/console.php`](../routes/console.php), [`PipelineJob.php`](../app/Jobs/PipelineJob.php), [`docs/inline-review-comments.md`](../docs/inline-review-comments.md), and [`tests/`](../tests/). The existing `PLAN.md` records the older Django design and is not the feature baseline for this port. The commands in the gates below are targets for implementation, not checks already run against Go code.
+**Reference implementation:** The former Laravel routes, jobs, and tests are available in Git at `a6def73`. The existing `PLAN.md` records the older Django design and is not the feature baseline for this port. The commands in the gates below describe the historical implementation milestones.
 
 ## Contracts and invariants
 
@@ -80,21 +82,21 @@ Add merge request filters, batch review, automatic eligibility by revision (incl
 
 ### S5a — HTTP provider parity
 
-Port the configured HTTP provider types (OpenAI, Anthropic, Ollama, vLLM, custom) and connection tests from [`AiReviewRunner.php`](../app/Services/AiReviewRunner.php). Preserve provider selection, budget checks, token accounting and safe logs.
+Port the configured HTTP provider types (OpenAI, Anthropic, Ollama, vLLM, custom) and connection tests from the former `AiReviewRunner.php`. Preserve provider selection, budget checks, token accounting and safe logs.
 
 - **Owns:** HTTP provider adapters and provider test status behind the S4 interface.
 - **Gate:** HTTP fakes cover provider options, budgeting, timeouts, and endpoint changes; no old key or diff reaches an unapproved destination. Connection tests send no repository data.
 
 ### S5b — Repository cache
 
-Port cache clone, refresh and pinned diff generation from [`RepositoryCache.php`](../app/Services/RepositoryCache.php) for S5c.
+Port cache clone, refresh and pinned diff generation from the former `RepositoryCache.php` for S5c.
 
 - **Owns:** cache lifecycle, clone-cache job and API, and pinned Git diff generation.
 - **Gate:** Temporary Git repositories verify clone-origin checks, pinned inputs, cache permissions, cancellation, and no leaks to logs or API payloads.
 
 ### S5c — OpenCode providers
 
-Port both OpenCode modes from [`AiReviewRunner.php`](../app/Services/AiReviewRunner.php) and [`OpenCodeSettings.php`](../app/Services/OpenCodeSettings.php). Use the deployment's read-only review agent with a pinned diff in an isolated scratch directory, never load repository configuration, and send no repository data during a connection test. Pass secrets separately from command arguments and terminate child processes on cancel/timeout.
+Port both OpenCode modes from the former `AiReviewRunner.php` and `OpenCodeSettings.php`. Use the deployment's read-only review agent with a pinned diff in an isolated scratch directory, never load repository configuration, and send no repository data during a connection test. Pass secrets separately from command arguments and terminate child processes on cancel/timeout.
 
 - **Owns:** OpenCode settings, isolated runner, and safe log streaming.
 - **Gate:** A fake OpenCode binary verifies pinned inputs, isolated config, cancellation, and no leaks to logs or API payloads. Run one real OpenCode smoke on a disposable repo before cutover.
@@ -110,12 +112,12 @@ Port manual/automatic inline publication and local finding resolution from [`doc
 
 ### S7 — React dashboard without Inertia
 
-Port [`resources/js/`](../resources/js/) into `web/` while leaving the Laravel assets alone. Replace `createInertiaApp`, Inertia links/forms/page props, and `Head` with React Router, normal forms or buttons, JSON loading states and errors, and page titles. Keep same-origin cookie sessions, CSRF, intended navigation on login, URL-based filters, pagination, local display time zone, and execution-log polling. Cover dashboard, sources, projects, providers, size policies, merge requests, reviews, jobs, and sync logs. Link River UI rather than rebuilding its queue admin; keep review-specific status and controls in the app.
+Port the former `resources/js/` into `web/` while leaving the Laravel assets alone during S7. Replace `createInertiaApp`, Inertia links/forms/page props, and `Head` with React Router, normal forms or buttons, JSON loading states and errors, and page titles. Keep same-origin cookie sessions, CSRF, intended navigation on login, URL-based filters, pagination, local display time zone, and execution-log polling. Cover dashboard, sources, projects, providers, size policies, merge requests, reviews, jobs, and sync logs. Link River UI rather than rebuilding its queue admin; keep review-specific status and controls in the app.
 
 - **Owns:** `web/` React/Vite frontend, static-serving integration, browser tests.
 - **Gate:** From `web/`, run `npm ci`, `npm run build`, and `npm run test:e2e` (Playwright against the Go stack). Check direct navigation/refresh, login and validation errors, setting up an integration without exposing secrets, firing and cancelling a review, reading logs, and reaching River UI as staff. No `@inertiajs/*`, Laravel Vite plugin, or Blade dependency remains in the Go frontend.
 
-### S8 — Release, cutover, and cleanup
+### S8 — Original release, cutover, and cleanup sequence
 
 Land S8 in order after S7. **S8a** owns the Go release candidate: packaging, CI, operator commands, backup and restore, monitoring, and disposable Compose and handoff rehearsals. It exits after the local release checks below pass; record each rehearsal result. **S8b** owns production approval: real signed GitHub and GitLab deliveries, a review and publication on a disposable upstream diff, disposable-repository OpenCode smoke, and promotion of Go Compose to the default after parity and release approval. **S8c** owns the live handoff, rollback window, and retirement. It depends on S8b and exits only after the live handoff is verified and the seven-day rollback window has ended. Keep the previous Laravel runtime and CI available through that window. The following gates apply across these changesets.
 
@@ -131,6 +133,7 @@ Build lean web and worker images, promote the Go Compose deployment to the defau
 - **S8a local:** Fresh Compose migration, direct dashboard loading, readiness, both queue probes, and cache ownership (`10001:10001`, mode `0700`) passed. The due-job query detected a paused queue and cleared after resume. A custom-format dump restored into an empty database with its namespace intact; staff signed in again and the worker decrypted the restored model credential to complete a 63-second HTTPS review during SIGTERM shutdown. The persisted pause survived restart, and the pending filtered review ran exactly once after resuming. The route and operator parity checks ran locally against the Go fixture/race and browser suites and the unchanged Laravel suite (34 tests with disposable MySQL and Redis).
 - **Handoff rehearsal:** Local Go fixtures replayed a request opened and closed inside the UTC gap and ingested a signed discussion redelivery on the closed request with the write fence closed. An isolated Laravel rollback fixture reprocessed signed close and discussion deliveries, deduplicated them, and left an unrelated pending legacy job untouched. These rehearsals used fake upstream endpoints.
 - **S8b OpenCode smoke:** The packaged OpenCode v2.4.5 binary completed a review of two pinned commits from a disposable bare Git cache. The fixture model received the Git diff over verified HTTPS through the Go gateway.
-- **Promotion still gated:** The GitHub-hosted CI result, real provider webhook deliveries and upstream review/publication, deployment alert delivery, and the live handoff and rollback window require the deployment environment. Keep the existing Compose default and Laravel runtime in place until their gates are met.
+- **Fresh default Compose:** With Laravel removed from the repository, the default Compose file built and started Go against new PostgreSQL and repository-cache volumes. Both health checks, dashboard serving, staff creation, the initially closed write fence, and both queue probes passed. The Chromium staff workflow also passed.
+- **Environment checks outstanding:** GitHub-hosted CI, real provider webhooks and upstream review/publication, and deployment alert delivery were not verified locally. The fresh-install decision superseded the original live handoff and rollback sequence.
 
 **Change control:** If a step needs splitting, update its ownership, dependencies, and exit gate in this file before starting the follow-up. Do not waive a parity or cutover gate by moving it to undocumented follow-up work.

@@ -1,6 +1,6 @@
 # Go dashboard API v1
 
-This is the API contract for the Go backend and the S7 dashboard. S2 ships staff access and River UI; S3a ships managed Git sources and projects, connection checks, and discovery. S3b adds signed webhooks, staff-only merge request detail with changes and discussions, and sync controls and logs. S4 adds review requests, results and logs, dashboard reads, and review job controls. [Workflow fixtures](fixtures.json) are shared examples for backend HTTP and frontend browser tests. URLs in the parity matrix refer to the current Laravel routes, not the older Django design.
+This is the API contract for the Go backend and staff dashboard. [Workflow fixtures](fixtures.json) are shared examples for backend HTTP and frontend browser tests. The parity matrix maps former Laravel workflows to their current Go routes.
 
 A fixture's `response.shape` points to an existing response object in the same file. For a successful edit, that object has the updated resource's values. Angle-bracketed credential values are placeholders, not usable secrets.
 

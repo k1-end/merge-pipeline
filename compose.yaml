@@ -1,90 +1,88 @@
-name: merge-pipeline-laravel
+name: merge-pipeline-go
 
-x-environment: &app-environment
-  APP_NAME: ${APP_NAME:-Merge Pipeline}
-  APP_ENV: ${APP_ENV:-local}
-  APP_KEY: ${APP_KEY:?Set APP_KEY in .env}
-  APP_DEBUG: ${APP_DEBUG:-false}
-  APP_URL: ${APP_URL:-http://localhost:8000}
-  DB_CONNECTION: mysql
-  DB_HOST: db
-  DB_DATABASE: ${DB_DATABASE:-merge_pipeline_laravel}
-  DB_USERNAME: ${DB_USERNAME:-merge_pipeline}
-  DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
-  REDIS_CLIENT: predis
-  REDIS_HOST: redis
-  REDIS_PREFIX: ${REDIS_PREFIX:-merge_pipeline_laravel:}
-  CACHE_STORE: redis
-  QUEUE_CONNECTION: redis
-  SESSION_DRIVER: redis
-  SESSION_SECURE_COOKIE: ${SESSION_SECURE_COOKIE:-false}
-  REPOSITORY_CACHE_ROOT: /var/lib/merge-pipeline/repositories
-  TIME_ZONE: ${TIME_ZONE:-}
-  REVIEW_BUDGET_USD: ${REVIEW_BUDGET_USD:-10}
-  AI_PROVIDER_TIMEOUT_SECONDS: ${AI_PROVIDER_TIMEOUT_SECONDS:-120}
-  OPENCODE_ALLOWED_ENDPOINTS: ${OPENCODE_ALLOWED_ENDPOINTS:-https://api.openai.com/v1}
-  LOG_CHANNEL: stderr
+x-build: &build
+  context: .
+  dockerfile: .docker/go.Dockerfile
+  args:
+    GO_BUILDER_IMAGE: ${MERGE_PIPELINE_GO_BUILDER_IMAGE:-golang:1.26.4-alpine}
+    GO_RUNTIME_IMAGE: ${MERGE_PIPELINE_GO_RUNTIME_IMAGE:-debian:trixie-slim}
+    GO_DEBIAN_MIRROR: ${MERGE_PIPELINE_GO_DEBIAN_MIRROR:-https://deb.debian.org}
 
-x-app: &app
-  build: {context: ., target: web}
-  environment: *app-environment
-  depends_on:
-    db: {condition: service_healthy}
-    redis: {condition: service_healthy}
-  restart: unless-stopped
-  volumes:
-    - /etc/localtime:/etc/localtime:ro
-    - /etc/timezone:/etc/timezone:ro
+x-postgres-env: &postgres-env
+  PGHOST: db
+  PGDATABASE: merge_pipeline_go
+  PGUSER: merge_pipeline_go
+  PGPASSWORD: ${MERGE_PIPELINE_GO_DB_PASSWORD:?Set MERGE_PIPELINE_GO_DB_PASSWORD in .env}
+  # PostgreSQL is unpublished on the Compose network. Use verified TLS for
+  # an external database rather than reusing this configuration.
+  PGSSLMODE: disable
+
+x-app-env: &app-env
+  <<: *postgres-env
+  MERGE_PIPELINE_ENCRYPTION_KEY: ${MERGE_PIPELINE_ENCRYPTION_KEY:?Set MERGE_PIPELINE_ENCRYPTION_KEY in .env}
+  MERGE_PIPELINE_GIT_PRIVATE_ENDPOINTS: ${MERGE_PIPELINE_GIT_PRIVATE_ENDPOINTS:-}
+  MERGE_PIPELINE_AI_PRIVATE_ENDPOINTS: ${MERGE_PIPELINE_AI_PRIVATE_ENDPOINTS:-}
+  MERGE_PIPELINE_REVIEW_BUDGET_USD: ${MERGE_PIPELINE_REVIEW_BUDGET_USD:-10}
+  MERGE_PIPELINE_OPENCODE_ENDPOINTS: ${MERGE_PIPELINE_OPENCODE_ENDPOINTS:-https://api.openai.com/v1}
 
 services:
   db:
-    image: mysql:8.4
-    restart: unless-stopped
+    image: ${MERGE_PIPELINE_GO_POSTGRES_IMAGE:-postgres:18-alpine}
     environment:
-      MYSQL_DATABASE: ${DB_DATABASE:-merge_pipeline_laravel}
-      MYSQL_USER: ${DB_USERNAME:-merge_pipeline}
-      MYSQL_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
-      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?Set DB_ROOT_PASSWORD in .env}
+      POSTGRES_DB: merge_pipeline_go
+      POSTGRES_USER: merge_pipeline_go
+      POSTGRES_PASSWORD: ${MERGE_PIPELINE_GO_DB_PASSWORD:?Set MERGE_PIPELINE_GO_DB_PASSWORD in .env}
       TZ: UTC
-    volumes: [mysql_data:/var/lib/mysql]
+    volumes:
+      - postgres_data:/var/lib/postgresql
     healthcheck:
-      test: [CMD, mysqladmin, ping, -h, 127.0.0.1]
-      interval: 5s
-      timeout: 4s
-      retries: 20
-  redis:
-    image: redis:7.4-alpine
-    restart: unless-stopped
-    command: [redis-server, --appendonly, 'yes']
-    volumes: [redis_data:/data]
-    healthcheck:
-      test: [CMD, redis-cli, ping]
-      interval: 5s
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, merge_pipeline_go, -d, merge_pipeline_go]
+      interval: 3s
       timeout: 3s
-      retries: 10
+      retries: 20
+    restart: unless-stopped
+
+  migrate:
+    build:
+      <<: *build
+      target: web
+    command: [migrate]
+    environment: *postgres-env
+    depends_on:
+      db: {condition: service_healthy}
+
   web:
-    <<: *app
-    command: [php, artisan, serve, --host=0.0.0.0, --port=8000]
-    ports: ["127.0.0.1:${APP_PORT:-8000}:8000"]
-    volumes:
-      - repository_cache:/var/lib/merge-pipeline/repositories:ro
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
+    build:
+      <<: *build
+      target: web
+    command: [web]
+    environment:
+      <<: *app-env
+      MERGE_PIPELINE_HTTP_ADDR: 0.0.0.0:8080
+      MERGE_PIPELINE_SECURE_COOKIES: ${MERGE_PIPELINE_GO_SECURE_COOKIES:-false}
+      MERGE_PIPELINE_TRUSTED_PROXIES: ${MERGE_PIPELINE_TRUSTED_PROXIES:-}
+      GIN_MODE: release
+    ports:
+      - "127.0.0.1:${MERGE_PIPELINE_GO_PORT:-8080}:8080"
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    stop_grace_period: 25s
+    restart: unless-stopped
+
   worker:
-    <<: *app
-    build: {context: ., target: worker}
-    command: [php, artisan, horizon]
-    stop_grace_period: 16m
+    build:
+      <<: *build
+      target: worker
+    command: [worker]
+    environment: *app-env
     volumes:
-      - repository_cache:/var/lib/merge-pipeline/repositories
-      - opencode_data:/var/www/.local/share/opencode
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
-  scheduler:
-    <<: *app
-    command: [php, artisan, schedule:work]
+      - repository_cache:/home/merge-pipeline/repository-cache
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    init: true
+    stop_grace_period: 16m
+    restart: unless-stopped
+
 volumes:
-  mysql_data:
-  redis_data:
+  postgres_data:
   repository_cache:
-  opencode_data:

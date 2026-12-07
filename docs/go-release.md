@@ -1,13 +1,11 @@
-# Go release and handoff
+# Deployment and operations
 
-Use the [Go port plan](../plans/go-port.md) as the release gate. The commands here use `compose.go.yaml` and a dedicated `.env.go`; Laravel's Compose, database, queue, and environment remain separate.
+## Deploy a fresh installation
 
-## Prepare the release candidate
-
-1. Create a fresh PostgreSQL database. For local Compose, copy `.env.go.example` to `.env.go`, generate a unique database password and a 32-byte base64 deployment key (`openssl rand -base64 32`), restrict the file to the operator, and keep an independent copy of the encryption key in the deployment secret store. Web and worker need the same key. Do not reuse Laravel volumes or its credentials.
+1. Follow the [quickstart](../README.md#start-fresh-with-docker-compose) with new credentials and empty PostgreSQL storage. Restrict `.env` to the operator and keep an independent copy of the encryption key in the deployment secret store. Web and worker need the same key.
 2. Set `MERGE_PIPELINE_GO_SECURE_COOKIES=true` behind TLS. Terminate TLS at the deployment ingress and forward to the Go web port bound to loopback. If the ingress and application run on another private network, limit access to the ingress. `MERGE_PIPELINE_TRUSTED_PROXIES` accepts comma-separated IP addresses or CIDRs; specify only the immediate known proxy network and configure the proxy to overwrite untrusted forwarded headers. The default trusts no proxy. Keep PostgreSQL unpublished. For an external PostgreSQL host, use pgx settings with verified TLS (`sslmode=verify-full` and a trusted CA).
-3. Run `docker compose --env-file .env.go -f compose.go.yaml up -d --build`. `migrate` applies the app and River schemas before web or worker starts. Open `/health/live` and `/health/ready`, then provision staff using `exec web merge-pipeline staff create EMAIL NAME`. See [Go development](go-development.md) for private Git and AI HTTPS approvals, OpenCode, and cache configuration.
-4. Confirm `exec web merge-pipeline write-fence status` returns `false`. Recreate sources, providers, and projects, leaving automatic review and publication disabled. Sync requests and rebuild caches. Use a separate disposable upstream project for each Git provider's signed webhook rehearsal, and track the returned job through import. Run an OpenCode review against a disposable cached repo and a review/publication on a test diff. Use a disposable installation and website configuration when opening its fence for this rehearsal.
+3. Run `docker compose up -d --build`. `migrate` applies the app and River schemas before web or worker starts. Check `/health/live` and `/health/ready`, then provision staff with `docker compose exec web merge-pipeline staff create EMAIL NAME`. See [development and integrations](go-development.md) for private Git and AI HTTPS approvals, OpenCode, and cache configuration.
+4. Confirm `docker compose exec web merge-pipeline write-fence status` reports that writes are disabled. Create sources, providers, and projects, then sync and build repository caches where needed. Configure webhook URLs with the new source IDs and secrets. Verify signed delivery and import from disposable upstream projects, then verify review and publication against a test diff in an isolated installation. Open the deployment fence and enable project automation only when those upstream writes are wanted.
 
 ## Operation and monitoring
 
@@ -49,7 +47,7 @@ From the Go Compose project, write a PostgreSQL custom-format dump on a protecte
 
 ```sh
 umask 077
-docker compose --env-file .env.go -f compose.go.yaml exec -T db \
+docker compose exec -T db \
   pg_dump -U merge_pipeline_go -d merge_pipeline_go -Fc --no-owner --no-acl > merge-pipeline-go.dump
 ```
 
@@ -63,11 +61,6 @@ merge-pipeline write-fence close
 
 Run the fence command using the *restored* DSN. A backup may contain an open fence, scheduled jobs, pending writes, and active sessions. Before serving a restore rehearsal, revoke restored sessions (`DELETE FROM staff_session` in the isolated rehearsal database), provision a fresh session, and leave intake disconnected. Start API/worker with the original encryption key and verify readiness, staff login, installation namespace, and decryption by testing a known disposable source or model over verified TLS. Check cache volume ownership (`10001:10001`, mode `0700`), and run both queue probes. Reject restored jobs that should not run before deliberately opening restored queues.
 
-## Cutover and rollback
+## Recover missed upstream events
 
-1. Record successful parity, Compose, restore, CI, upstream webhook, OpenCode, and publication rehearsals, plus the designated operator and rollback materials. Rehearse the following sequence using a request opened and closed during the handoff, a discussion event, and pending jobs.
-2. Record a UTC handoff watermark. Freeze Laravel write controls and schedules, stop Laravel webhook ingress, drain approved jobs or record abandoned ones, and verify each old writer has stopped. Keep the old application image, database, queues, and webhook configuration available. Keep the provider subscriptions enabled so events generated during the gap appear in delivery history. During any routing gap, return a retryable failure instead of acknowledging a delivery that no application has stored.
-3. Route the staff dashboard and hooks to Go, using the new Go source IDs and freshly configured secrets. Check staff login and webhook acceptance and processing from both providers. Replay from the UTC watermark with overlap through confirmed Go intake; replay all MR states, check affected discussions, and redeliver discussion-only events on closed requests where needed. Inspect sync logs and failed imports. Keep the Go write fence closed until these checks pass.
-4. Open the Go fence deliberately, enable the approved project automation, and queue an intentional size backfill. Check the resulting operations and upstream writes. Keep Laravel intact for seven days after handoff.
-5. For rollback, record a new UTC watermark, close the Go fence, freeze Go intake/mutations, stop the worker and schedules, and record or drain pending work. Verify Go writers have exited. Restore Laravel routing and webhook targets/secrets. Redeliver provider deliveries to Laravel across the gap, including closed-request and discussion changes; include deliveries previously acknowledged by Go if Laravel did not process them. Check processing in Laravel before resuming schedules and approved legacy jobs. Go records are not mirrored back; retain PostgreSQL for inspection. Upstream comments already posted remain upstream.
-6. After the rollback window and release approval, remove the old runtime and CI in the retirement changeset. Preserve historical references in Git.
+Record the UTC interval during which intake failed and use `merge-pipeline replay` with overlap through confirmed intake. Inspect failed imports and check affected requests and discussions. Use provider redelivery for discussion-only events on already closed requests that did not appear in replay. A fresh installation has no prior delivery IDs or review history; comments already published upstream remain there.

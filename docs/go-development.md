@@ -1,6 +1,6 @@
-# Go port development
+# Development and integrations
 
-The Go stack includes the React staff dashboard, Git source and project management, merge request sync, reviews, and fenced upstream writes. It runs against fresh PostgreSQL alongside Laravel while the [Go port plan](../plans/go-port.md) release and cutover gates are verified. Use separate volumes, database credentials, and disposable webhook targets.
+Merge Pipeline uses PostgreSQL, River, and a React staff dashboard. See the [quickstart](../README.md#start-fresh-with-docker-compose) for a new installation. Use separate Compose projects and disposable upstream targets when testing webhooks or publication.
 
 For development webhook tests, configure the source's webhook secret and an active project in the Go stack. A `202` response means the delivery and its River job are committed; use the returned `job_id` in the queue UI to check import status. GitLab returns revision SHAs alongside the diff. GitHub's pull-request file endpoint is live, so the importer checks the revision and file count before and after reading it and rejects detectable changes or truncation. GitHub's endpoint does not provide an immutable snapshot token.
 
@@ -24,16 +24,16 @@ OpenCode reviews require a ready cache. For panel-managed OpenCode, select `chat
 
 `merge-pipeline write-fence status|open|close` reports or changes the database-backed upstream write fence. Fresh storage starts closed. Closing waits for guarded writes that already started; a later reopening does not reauthorize previously queued writes. `POST /api/v1/merge-requests/{id}/state` queues a close, reopen, or merge; the worker verifies the remote identity, pins the head for merge, and refreshes the local request afterward.
 
-## Start the isolated stack
+## Start the stack
 
 ```sh
-cp .env.go.example .env.go
+cp -n .env.example .env
 # Set a fresh MERGE_PIPELINE_GO_DB_PASSWORD and MERGE_PIPELINE_ENCRYPTION_KEY
-# in .env.go before proceeding. Generate the encryption key with openssl rand -base64 32.
-docker compose --env-file .env.go -f compose.go.yaml up -d --build
+# in .env before proceeding. Generate the encryption key with openssl rand -base64 32.
+docker compose up -d --build
 curl -fsS http://127.0.0.1:8080/health/live
 curl -fsS http://127.0.0.1:8080/health/ready
-docker compose --env-file .env.go -f compose.go.yaml exec worker merge-pipeline queue-probe
+docker compose exec worker merge-pipeline queue-probe
 ```
 
 The project name is `merge-pipeline-go`. PostgreSQL is not published to the host, and the web port is bound to loopback. Change `MERGE_PIPELINE_GO_PORT` if necessary. Compose runs `migrate` to completion before starting the web and worker services. Rerunning it is safe. The worker image contains Git and OpenCode, with no developer-home mount. If needed, set `MERGE_PIPELINE_GO_DEBIAN_MIRROR` to an approved HTTPS mirror serving both `/debian` and `/debian-security`.
@@ -41,7 +41,7 @@ The project name is `merge-pipeline-go`. PostgreSQL is not published to the host
 The probe command prints two River job IDs (in `default`, then `size-labeling`), only after both inserts commit. To inspect completion in the disposable stack:
 
 ```sh
-docker compose --env-file .env.go -f compose.go.yaml exec db \
+docker compose exec db \
   psql -U merge_pipeline_go -d merge_pipeline_go \
   -c "SELECT id, queue, state, attempt FROM river_job WHERE kind = 'queue_probe' ORDER BY id DESC LIMIT 2"
 ```
@@ -51,11 +51,11 @@ For a host binary, set `MERGE_PIPELINE_DATABASE_URL` or pgx's `PGHOST` and relat
 ## Staff access
 
 ```sh
-docker compose --env-file .env.go -f compose.go.yaml exec web \
+docker compose exec web \
   merge-pipeline staff create staff@example.com 'Pipeline Staff'
 ```
 
-The command accepts a password without echoing it. For automation, pass `--password-stdin` before the email and pipe one password from your secret manager; never put the password in arguments. Passwords must contain at least 12 characters and at most 72 UTF-8 bytes. Staff records are new and do not reuse Laravel credentials.
+The command accepts a password without echoing it. For automation, pass `--password-stdin` before the email and pipe one password from your secret manager; never put the password in arguments. Passwords must contain at least 12 characters and at most 72 UTF-8 bytes.
 
 Open `/dashboard` and sign in. Staff sessions expire after 12 hours and are revoked on logout or rotation. The binary defaults to Secure, HttpOnly `__Host-` cookies; the loopback development stack opts out of Secure so plain HTTP can work. Set `MERGE_PIPELINE_GO_SECURE_COOKIES=true` when using the stack behind a TLS ingress, or retain the binary's secure default outside Compose. The full River UI at `/admin/queues/` requires a current staff session; its mutation methods are disabled.
 
@@ -77,7 +77,7 @@ Staff can test a source and queue project discovery from the dashboard. Inspect 
 
 Run against a disposable PostgreSQL server. `GO_TEST_DATABASE_URL` must identify a role with `CREATEDB` privileges; tests create and drop their own databases and do not use the referenced database as app storage.
 
-If Composer dependencies are installed in `vendor/`, run Go commands with `GOFLAGS=-mod=readonly` so Go uses its module cache instead of the PHP vendor directory.
+If this checkout still has a `vendor/` directory from before the port, move it aside or run Go with `GOFLAGS=-mod=readonly`.
 
 ```sh
 go vet ./...
@@ -85,7 +85,7 @@ go test -race ./...
 GO_TEST_DATABASE_URL='postgres://postgres:integration-only@127.0.0.1:5432/merge_pipeline_go_test?sslmode=disable' \
   go test -race -tags=integration ./...
 MERGE_PIPELINE_GO_DB_PASSWORD=compose-config-only MERGE_PIPELINE_ENCRYPTION_KEY="$(openssl rand -base64 32)" \
-  docker compose -f compose.go.yaml config --quiet
+  docker compose config --quiet
 ```
 
 To serve the built dashboard with a host binary, run `npm ci` and `npm run build` in `web/`, then set `MERGE_PIPELINE_WEB_DIST` to the absolute `web/dist` path before starting the binary. For Vite development, point `GO_WEB_URL` at the local Go web process with secure cookies disabled on loopback and run `npm run dev` in `web/`.
