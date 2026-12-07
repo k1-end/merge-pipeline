@@ -21,6 +21,8 @@ For a manual review, configure an active OpenAI, Anthropic, Ollama, vLLM, or cus
 
 OpenCode reviews require a ready cache. For panel-managed OpenCode, select `chat` or `responses`, enter a `provider/model` name, and choose a base from the comma-separated `MERGE_PIPELINE_OPENCODE_ENDPOINTS` list. For deployment-managed OpenCode, leave the transport blank and provide `MERGE_PIPELINE_OPENCODE_PROFILES` on both processes. This file is a JSON object keyed by `provider/model`; each profile defines `api_base_url`, `transport`, and optional `api_key_env`, `headers_env` (header names mapped to environment variable names), and `reasoning_effort`. Supply those environment variables to the worker only. With Compose, mount the profiles file read-only and pass its in-container path through an override file. Private destinations still need independent AI endpoint approval. The CLI sees a private scratch directory and a one-request local gateway; the Go worker alone handles upstream credentials. Connection tests attach only a fixed acknowledgement prompt.
 
+`merge-pipeline write-fence status|open|close` reports or changes the database-backed upstream write fence. Fresh storage starts closed. Closing waits for guarded writes that already started; a later reopening does not reauthorize previously queued writes. `POST /api/v1/merge-requests/{id}/state` queues a close, reopen, or merge; the worker verifies the remote identity, pins the head for merge, and refreshes the local request afterward.
+
 ## Start the isolated stack
 
 ```sh

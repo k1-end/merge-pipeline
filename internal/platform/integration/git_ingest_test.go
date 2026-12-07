@@ -91,6 +91,7 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	const apiToken, hookSecret, aiKey = "fixture-api-token", "fixture-hook-secret", "fixture-ai-key"
 	base, head, start := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	var githubClosed, commentDeleted atomic.Bool
+	var stateWrites atomic.Int32
 	var aiStatus atomic.Int32
 	var aiCalls atomic.Int32
 	var blockAI atomic.Bool
@@ -155,6 +156,14 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 				io.WriteString(w, `[{"number":12,"created_at":"2026-05-01T09:00:00Z","updated_at":"2026-05-01T09:30:00Z"},{"number":9,"updated_at":"2026-05-01T09:30:00Z"}]`)
 			}
 		case "/github/api/v3/repos/team/service/pulls/9":
+			if r.Method == http.MethodPatch {
+				var payload struct{ State string }
+				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || (payload.State != "open" && payload.State != "closed") {
+					t.Error("unexpected state mutation payload")
+				}
+				stateWrites.Add(1)
+				githubClosed.Store(payload.State == "closed")
+			}
 			state := "open"
 			if githubClosed.Load() {
 				state = "closed"
@@ -683,6 +692,34 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	cacheID, _ := strconv.ParseInt(jsonString(t, cache, "job_id"), 10, 64)
 	waitReview(cacheID, rivertype.JobStateCancelled)
 	assertJSONFields(t, check(serve("GET", projectPath, "", staffHeaders, cookies...), http.StatusOK), `"cache_status":"failed"`, `Clone URL must match the configured Git host and repository.`)
+	statePath := "/api/v1/merge-requests/" + requestID + "/state"
+	check(serve("POST", statePath, `{"action":"reopen"}`, nil, cookies...), http.StatusForbidden)
+	assertJSONFields(t, check(serve("POST", statePath, `{"action":"reopen"}`, staffHeaders, cookies...), http.StatusConflict), `"code":"upstream_writes_fenced"`)
+	q := dbsql.New(pool)
+	for _, enabled := range []bool{true, false, true} {
+		if err := q.SetUpstreamWriteFence(ctx, enabled); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		return database.GuardUpstreamWrite(tx, 2)(ctx, func() error {
+			t.Error("a stale write epoch survived a close and reopen")
+			return nil
+		})
+	})
+	if !errors.Is(err, database.ErrWriteFenceClosed) || stateWrites.Load() != 0 {
+		t.Fatalf("write fence: %v, remote writes: %d", err, stateWrites.Load())
+	}
+	if _, err := pool.Exec(ctx, `UPDATE git_merge_requests SET state='closed' WHERE project_id=$1 AND external_iid=9`, projectID); err != nil {
+		t.Fatal(err)
+	}
+	state := check(serve("POST", statePath, `{"action":"reopen"}`, staffHeaders, cookies...), http.StatusAccepted)
+	stateID, _ := strconv.ParseInt(jsonString(t, state, "job_id"), 10, 64)
+	waitReview(stateID, rivertype.JobStateCompleted)
+	assertJSONFields(t, check(serve("GET", "/api/v1/merge-requests/"+requestID, "", staffHeaders, cookies...), http.StatusOK), `"state":"opened"`)
+	if stateWrites.Load() != 1 {
+		t.Fatalf("expected a single remote state mutation, got %d", stateWrites.Load())
+	}
 }
 
 func waitForEvent(t *testing.T, ctx context.Context, events <-chan *river.Event, id int64, state rivertype.JobState) {

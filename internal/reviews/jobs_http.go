@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/k1-end/merge-pipeline/internal/ai"
+	"github.com/k1-end/merge-pipeline/internal/gitsync"
 	"github.com/k1-end/merge-pipeline/internal/platform/database/dbsql"
 	"github.com/k1-end/merge-pipeline/internal/platform/web"
 	"github.com/k1-end/merge-pipeline/internal/repocache"
@@ -27,7 +28,7 @@ type jobView struct {
 	Cancellable bool    `json:"cancellable"`
 }
 
-var applicationKinds = []string{"review", "review_batch", "git_ingest_webhook", "git_discover_projects", "git_sync_project", "git_sync_all", ai.ConnectionJobKind, repocache.JobKind}
+var applicationKinds = []string{"review", "review_batch", "git_ingest_webhook", "git_discover_projects", "git_sync_project", "git_sync_all", ai.ConnectionJobKind, repocache.JobKind, gitsync.StateJobKind}
 
 const jobQuery = `SELECT j.id, j.kind, j.queue, j.state, j.attempt, j.max_attempts, r.id, coalesce(r.status, '')
 FROM river_job j LEFT JOIN git_reviews r ON r.job_id = j.id WHERE j.kind = ANY($1::text[])`

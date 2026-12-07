@@ -29,6 +29,22 @@ func (q *Queries) GetInstallation(ctx context.Context) (GetInstallationRow, erro
 	return i, err
 }
 
+const lockUpstreamWriteFence = `-- name: LockUpstreamWriteFence :one
+SELECT upstream_writes_enabled, upstream_write_epoch FROM installation WHERE singleton FOR SHARE
+`
+
+type LockUpstreamWriteFenceRow struct {
+	UpstreamWritesEnabled bool
+	UpstreamWriteEpoch    int64
+}
+
+func (q *Queries) LockUpstreamWriteFence(ctx context.Context) (LockUpstreamWriteFenceRow, error) {
+	row := q.db.QueryRow(ctx, lockUpstreamWriteFence)
+	var i LockUpstreamWriteFenceRow
+	err := row.Scan(&i.UpstreamWritesEnabled, &i.UpstreamWriteEpoch)
+	return i, err
+}
+
 const ready = `-- name: Ready :one
 SELECT EXISTS (SELECT 1 FROM installation WHERE singleton)
     AND to_regclass('app_user') IS NOT NULL
@@ -59,4 +75,14 @@ func (q *Queries) Ready(ctx context.Context) (pgtype.Bool, error) {
 	var ready pgtype.Bool
 	err := row.Scan(&ready)
 	return ready, err
+}
+
+const setUpstreamWriteFence = `-- name: SetUpstreamWriteFence :exec
+UPDATE installation SET upstream_writes_enabled = $1, upstream_write_epoch = upstream_write_epoch + 1
+WHERE singleton AND upstream_writes_enabled <> $1
+`
+
+func (q *Queries) SetUpstreamWriteFence(ctx context.Context, upstreamWritesEnabled bool) error {
+	_, err := q.db.Exec(ctx, setUpstreamWriteFence, upstreamWritesEnabled)
+	return err
 }

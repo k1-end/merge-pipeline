@@ -227,6 +227,7 @@ type Installation struct {
 	Singleton             bool
 	Namespace             pgtype.UUID
 	UpstreamWritesEnabled bool
+	UpstreamWriteEpoch    int64
 }
 
 type StaffLoginAttempt struct {

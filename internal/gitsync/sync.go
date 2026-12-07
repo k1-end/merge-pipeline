@@ -47,6 +47,7 @@ func (s *Service) RegisterWorkers(workers *river.Workers) {
 	river.AddWorker(workers, &projectWorker{sync: s})
 	river.AddWorker(workers, &fanoutWorker{sync: s})
 	river.AddWorker(workers, &scheduleWorker{sync: s})
+	river.AddWorker(workers, &stateWorker{sync: s})
 }
 
 func (*deliveryWorker) Timeout(*river.Job[deliveryJob]) time.Duration { return 5 * time.Minute }

@@ -3,6 +3,13 @@ SELECT namespace, upstream_writes_enabled
 FROM installation
 WHERE singleton;
 
+-- name: LockUpstreamWriteFence :one
+SELECT upstream_writes_enabled, upstream_write_epoch FROM installation WHERE singleton FOR SHARE;
+
+-- name: SetUpstreamWriteFence :exec
+UPDATE installation SET upstream_writes_enabled = $1, upstream_write_epoch = upstream_write_epoch + 1
+WHERE singleton AND upstream_writes_enabled <> $1;
+
 -- name: Ready :one
 SELECT EXISTS (SELECT 1 FROM installation WHERE singleton)
     AND to_regclass('app_user') IS NOT NULL

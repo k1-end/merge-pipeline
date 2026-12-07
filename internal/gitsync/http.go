@@ -18,6 +18,7 @@ func (s *Service) Register(api *gin.RouterGroup, queue *river.Client[pgx.Tx]) {
 	api.POST("/sync", s.requestSync(queue, false))
 	api.POST("/projects/:id/sync", s.requestSync(queue, true))
 	api.GET("/sync-logs", s.syncLogs)
+	api.POST("/merge-requests/:id/state", func(c *gin.Context) { s.enqueueState(c, queue) })
 }
 
 func (s *Service) requestSync(queue *river.Client[pgx.Tx], single bool) gin.HandlerFunc {

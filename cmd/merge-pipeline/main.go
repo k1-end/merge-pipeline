@@ -21,6 +21,7 @@ import (
 	"github.com/k1-end/merge-pipeline/internal/gitremote"
 	"github.com/k1-end/merge-pipeline/internal/gitsync"
 	"github.com/k1-end/merge-pipeline/internal/platform/database"
+	"github.com/k1-end/merge-pipeline/internal/platform/database/dbsql"
 	"github.com/k1-end/merge-pipeline/internal/platform/jobs"
 	"github.com/k1-end/merge-pipeline/internal/platform/secrets"
 	"github.com/k1-end/merge-pipeline/internal/platform/web"
@@ -30,7 +31,7 @@ import (
 	"github.com/k1-end/merge-pipeline/internal/staff"
 )
 
-const usage = "Usage: merge-pipeline <web|worker|migrate|queue-probe|staff create|sync [--stale]|reconcile [PROJECT_ID] [--dry-run]|replay --from UTC --through UTC|prune-webhooks>"
+const usage = "Usage: merge-pipeline <web|worker|migrate|queue-probe|staff create|sync [--stale]|reconcile [PROJECT_ID] [--dry-run]|replay --from UTC --through UTC|prune-webhooks|write-fence status/open/close>"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -58,6 +59,10 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 			return errors.New(usage)
 		}
 	case "staff", "sync", "reconcile", "replay":
+	case "write-fence":
+		if len(args) != 2 || (args[1] != "status" && args[1] != "open" && args[1] != "close") {
+			return errors.New(usage)
+		}
 	default:
 		return errors.New(usage)
 	}
@@ -198,6 +203,20 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 		}{JobIDs: ids})
 	case "staff":
 		return runStaff(ctx, staff.New(pool, true, logger), args[1:], in, out)
+	case "write-fence":
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		q := dbsql.New(pool)
+		if args[1] != "status" {
+			if err := q.SetUpstreamWriteFence(ctx, args[1] == "open"); err != nil {
+				return errors.New("The upstream write fence could not be changed.")
+			}
+		}
+		row, err := q.GetInstallation(ctx)
+		if err != nil {
+			return errors.New("The upstream write fence could not be read.")
+		}
+		return json.NewEncoder(out).Encode(map[string]bool{"upstream_writes_enabled": row.UpstreamWritesEnabled})
 	default:
 		return errors.New(usage)
 	}

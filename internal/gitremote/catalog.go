@@ -1,6 +1,7 @@
 package gitremote
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -137,6 +138,12 @@ func pages[T any](ctx context.Context, c *Client, path string, params url.Values
 }
 
 func (c *Client) get(ctx context.Context, relativePath string, query url.Values, out any) error {
+	return c.request(ctx, http.MethodGet, relativePath, query, nil, out, nil)
+}
+
+type WriteGuard func(context.Context, func() error) error
+
+func (c *Client) request(ctx context.Context, method, relativePath string, query url.Values, payload, out any, guard WriteGuard) error {
 	// Only internal, relative provider routes are accepted. Pagination never
 	// follows a provider-controlled link or changes the authorized destination.
 	if !basePath.MatchString("/"+relativePath) || relativePath == "" ||
@@ -146,12 +153,33 @@ func (c *Client) get(ctx context.Context, relativePath string, query url.Values,
 	destination := *c.base
 	destination.Path += "/" + relativePath
 	destination.RawQuery = query.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, destination.String(), nil)
+	var input io.Reader
+	if payload != nil {
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return &Failure{Message: "Invalid Git API payload."}
+		}
+		input = bytes.NewReader(encoded)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, destination.String(), input)
 	if err != nil {
 		return &Failure{Message: "Invalid Git API request."}
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.token)
+	if input != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if method == http.MethodGet {
+		return c.send(req, out)
+	}
+	if guard == nil {
+		return &Failure{Message: "Git mutation requires the installation write fence."}
+	}
+	return guard(ctx, func() error { return c.send(req, out) })
+}
+
+func (c *Client) send(req *http.Request, out any) error {
 	resp, err := c.http.Do(req)
 	if errors.Is(err, errUnapproved) {
 		return &Failure{Message: "Git host resolved to an unapproved address."}
@@ -171,7 +199,7 @@ func (c *Client) get(ctx context.Context, relativePath string, query url.Values,
 	if err != nil {
 		return &Failure{Message: "Git host response was interrupted.", Retryable: true}
 	}
-	if len(body) > maxResponse || json.Unmarshal(body, out) != nil {
+	if len(body) > maxResponse || (out != nil && json.Unmarshal(body, out) != nil) {
 		return &Failure{Message: "Git host returned an oversized or invalid response."}
 	}
 	return nil
