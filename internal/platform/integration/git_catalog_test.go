@@ -59,13 +59,7 @@ func TestGitCatalogStaffSetupAndDiscovery(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	// Trust the fake server's certificate via the same system pool used in production.
-	ca := filepath.Join(t.TempDir(), "fixture-ca.pem")
-	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: upstream.Certificate().Raw})
-	if err := os.WriteFile(ca, cert, 0600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("SSL_CERT_FILE", ca)
+	trustGitFixture(t, upstream)
 	var logs logBuffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	box, err := secrets.New(base64.StdEncoding.EncodeToString(make([]byte, 32)))
@@ -204,6 +198,18 @@ func TestGitCatalogStaffSetupAndDiscovery(t *testing.T) {
 	if discoveryCalls.Load() != 2 || strings.Contains(logs.String(), token) || strings.Contains(logs.String(), webhookSecret) {
 		t.Fatal("unexpected discovery calls or credential exposure")
 	}
+}
+
+// httptest TLS servers in this package share the same fixture certificate.
+// Use the normal system trust path rather than bypassing TLS verification.
+func trustGitFixture(t *testing.T, upstream *httptest.Server) {
+	t.Helper()
+	ca := filepath.Join(t.TempDir(), "fixture-ca.pem")
+	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: upstream.Certificate().Raw})
+	if err := os.WriteFile(ca, cert, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSL_CERT_FILE", ca)
 }
 
 func jsonString(t *testing.T, response *httptest.ResponseRecorder, key string) string {

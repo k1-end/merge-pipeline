@@ -1,6 +1,8 @@
 # Go port development
 
-The Go stack supports staff sessions, read-only queue inspection, and Git source and project setup through S3a of the [Go port plan](../plans/go-port.md). Keep using Laravel for the dashboard, webhook intake, sync, and reviews. Do not mount Laravel volumes, reuse its database credentials, or repoint its webhooks.
+The Go stack supports staff sessions, read-only queue inspection, Git source and project setup, and signed merge request webhook imports through S3b.1 of the [Go port plan](../plans/go-port.md). Keep using Laravel for the dashboard, production webhook intake, sync, and reviews. Do not mount Laravel volumes, reuse its database credentials, or repoint its webhooks.
+
+For development webhook tests, configure the source's webhook secret and an active project in the Go stack. A `202` response means the delivery and its River job are committed; use the returned `job_id` in the queue UI to check import status. GitLab returns revision SHAs alongside the diff. GitHub's pull-request file endpoint is live, so the importer checks the revision and file count before and after reading it and rejects detectable changes or truncation. GitHub's endpoint does not provide an immutable snapshot token.
 
 ## Start the isolated stack
 

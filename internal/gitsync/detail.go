@@ -1,0 +1,59 @@
+package gitsync
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+
+	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5"
+	"github.com/k1-end/merge-pipeline/internal/platform/web"
+)
+
+func (s *Service) Register(api *gin.RouterGroup) {
+	api.GET("/merge-requests/:id", s.detail)
+}
+
+type changeView struct {
+	ID      int64  `json:"id,string"`
+	Kind    string `json:"change_type"`
+	Path    string `json:"file_path"`
+	OldPath string `json:"old_path"`
+	Diff    string `json:"diff"`
+}
+
+func (s *Service) detail(c *gin.Context) {
+	id, ok := decimalID(c.Param("id"))
+	if !ok {
+		web.Fail(c, http.StatusNotFound, "not_found", "Merge request not found.")
+		return
+	}
+	ctx := c.Request.Context()
+	row, err := s.queries.GetGitMergeRequestDetail(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		web.Fail(c, http.StatusNotFound, "not_found", "Merge request not found.")
+		return
+	}
+	if err != nil || !row.GitMergeRequest.CurrentRevisionID.Valid {
+		web.Fail(c, http.StatusServiceUnavailable, "sync_unavailable", "Merge request details are unavailable.")
+		return
+	}
+	mr := row.GitMergeRequest
+	files, err := s.queries.ListGitRevisionChanges(ctx, mr.CurrentRevisionID.Int64)
+	if err != nil {
+		web.Fail(c, http.StatusServiceUnavailable, "sync_unavailable", "Merge request changes are unavailable.")
+		return
+	}
+	changes := make([]changeView, 0, len(files))
+	for _, file := range files {
+		changes = append(changes, changeView{file.ID, file.ChangeType, file.FilePath, file.OldPath, file.Diff})
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"id": strconv.FormatInt(mr.ID, 10), "external_iid": strconv.FormatInt(mr.ExternalIid, 10),
+		"project_id": strconv.FormatInt(mr.ProjectID, 10), "project": row.ProjectName, "title": mr.Title,
+		"description": mr.Description, "author_username": mr.AuthorUsername, "state": mr.State,
+		"source_branch": mr.SourceBranch, "target_branch": mr.TargetBranch, "web_url": mr.WebUrl,
+		"updated_at": mr.ExternalUpdatedAt.Time.UTC(), "size": nil, "discussion_error": nil,
+		"changes": changes, "reviews": []any{}, "discussions": []any{},
+	})
+}

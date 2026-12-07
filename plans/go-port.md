@@ -27,7 +27,7 @@
 
 ## Execution order
 
-`S1 → S2 → S3a → S3b → S4 → (S5 and S6 in parallel) → S7 completion → S8`. S7 can start from S2's API fixtures in parallel with S3–S6; merge it only after the full backend API is available. Use separate changesets against `main`. Steps S3b–S6 and S8 merit the most careful review. Keep Laravel runnable through S7: before cutover, rollback is dropping or reverting a Go changeset and recreating its disposable environment as needed, not reversing Laravel migrations.
+`S1 → S2 → S3a → S3b.1 → S3b.2 → S4 → (S5 and S6 in parallel) → S7 completion → S8`. S7 can start from S2's API fixtures in parallel with S3–S6; merge it only after the full backend API is available. Use separate changesets against `main`. Steps S3b–S6 and S8 merit the most careful review. Keep Laravel runnable through S7: before cutover, rollback is dropping or reverting a Go changeset and recreating its disposable environment as needed, not reversing Laravel migrations.
 
 ### S1 — Runnable Go foundation
 
@@ -50,12 +50,19 @@ Port source and project setup, discovery, and connection checks using [`GitRemot
 - **Owns:** Encrypted credential storage, shared Git read transport, source/project packages and schema, and discovery worker.
 - **Gate:** Fake-provider fixtures for GitHub and self-managed GitLab cover authenticated connection checks, bounded/paginated discovery, and destination rejection. Real PostgreSQL/River tests cover protected source/project setup, write-only credentials, credential rebinding, and idempotent discovery without resetting local settings.
 
-### S3b — Webhook ingest and sync
+### S3b.1 — Webhook ingress and pinned merge request import
 
-Extend S3a's Git clients using [`WebhookController.php`](../app/Http/Controllers/WebhookController.php) and [`SyncService.php`](../app/Services/SyncService.php) as references. Implement authenticated webhook ingest, MR import, discussion refresh and deletion tracking, sync logs, cursor-safe polling, closed-MR reconciliation, and a bounded all-state replay command for cutover. Attach sync jobs for discovered active projects in the discovery transaction. Preserve global and per-project sync, `sync_enabled`, the 15-minute poll, six-hour stale sweep, dry-run reconciliation, and 30-day processed webhook retention. River OSS schedules reset on leader change: use UTC schedules and idempotent catch-up on startup or leader change, using persisted cursors or last-run checkpoints for poll, stale sweep, size backfill (S6), and pruning. Sync owns the transaction that attaches review/size intents to new revisions. Test this hook with a fake downstream worker; keep it disabled for production kinds until S4/S6 register them.
+Use [`WebhookController.php`](../app/Http/Controllers/WebhookController.php) and [`SyncService.php`](../app/Services/SyncService.php) as references. Implement authenticated webhook ingress and a worker that imports a merge request and its pinned diff through S3a's Git transport. Persist only normalized delivery metadata. Expose merge request detail, including changes. Attach any enabled revision intents in the same transaction as import; keep production review and size producers unregistered until S4/S6. The Go webhooks remain development-only until cutover.
 
-- **Owns:** Git MR/discussion read adapters, sync and webhook packages and their migrations, and sync/replay/reconciliation operator commands.
-- **Gate:** Fake-provider fixtures for both hosts (including self-managed GitLab) and real PostgreSQL/River tests prove one job for concurrent duplicate deliveries, no ack on failed commit, and no missing records when an MR changes mid-poll. Polling repairs a missed webhook and reconciliation does not mutate anything in dry-run mode. Crash/replay tests prove no downstream intent is lost or duplicated. All-state replay finds a request opened and closed inside the specified window without importing older closed history.
+- **Owns:** Webhook authentication, delivery records and ingest worker, Git MR detail and diff adapters, revision/changes schema, MR detail route, and revision intent hook.
+- **Gate:** Fake GitHub and self-managed GitLab plus real PostgreSQL/River prove that valid deliveries reach import, concurrent duplicate deliveries create one job, a failed commit returns no acknowledgement, and no-ID replay is idempotent. Moving or incomplete diffs do not produce false snapshots. A fake downstream worker proves rollback/retry cannot lose or duplicate revision intents.
+
+### S3b.2 — Discussion refresh, polling and operator sync
+
+Extend S3b.1's import path with discussion webhook handling, discussion refresh and deletion tracking, sync logs, cursor-safe polling, closed-MR reconciliation, and a bounded all-state replay command for cutover. Attach sync jobs for discovered active projects in the discovery transaction. Preserve global and per-project sync, `sync_enabled`, the 15-minute poll, six-hour stale sweep, dry-run reconciliation, and 30-day processed webhook retention. River OSS schedules reset on leader change: use UTC schedules and idempotent catch-up on startup or leader change, using persisted cursors or last-run checkpoints for poll, stale sweep, size backfill (S6), and pruning.
+
+- **Owns:** Git MR listing/discussion adapters, discussion and sync log storage and APIs, periodic jobs, and sync/replay/reconciliation operator commands.
+- **Gate:** Fake providers and real PostgreSQL/River prove no records are missed when an MR changes mid-poll, polling repairs a missed webhook, discussion refresh tracks deletions, and reconciliation does not mutate in dry-run mode. Poll/replay share the atomic import/intent boundary, and all-state replay finds a request opened and closed inside the specified window without importing older closed history.
 
 ### S4 — First end-to-end review and job lifecycle
 

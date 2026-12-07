@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/k1-end/merge-pipeline/internal/gitcatalog"
 	"github.com/k1-end/merge-pipeline/internal/gitremote"
+	"github.com/k1-end/merge-pipeline/internal/gitsync"
 	"github.com/k1-end/merge-pipeline/internal/platform/database"
 	"github.com/k1-end/merge-pipeline/internal/platform/jobs"
 	"github.com/k1-end/merge-pipeline/internal/platform/secrets"
@@ -63,6 +64,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 	defer pool.Close()
 
 	var catalog *gitcatalog.Catalog
+	var gitSync *gitsync.Service
 	if command == "web" || command == "worker" {
 		box, err := secrets.New(os.Getenv("MERGE_PIPELINE_ENCRYPTION_KEY"))
 		if err != nil {
@@ -73,6 +75,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 			return err
 		}
 		catalog = gitcatalog.New(pool, box, transport)
+		gitSync = gitsync.New(pool, catalog, nil)
 	}
 
 	switch command {
@@ -104,12 +107,16 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 		router := web.NewRouter(database.Readiness(pool))
 		auth := staff.New(pool, secureCookies, logger)
 		queueui.Mount(router, auth, ui)
-		catalog.Register(auth.Register(router), client)
+		api := auth.Register(router)
+		catalog.Register(api, client)
+		gitSync.Register(api)
+		gitSync.RegisterWebhooks(router, client)
 		logger.Info("starting HTTP server", "address", addr)
 		return web.Run(ctx, addr, router)
 	case "worker":
 		workers := jobs.NewWorkers()
 		catalog.RegisterWorkers(workers)
+		gitSync.RegisterWorkers(workers)
 		client, err := jobs.NewClient(pool, workers, logger)
 		if err != nil {
 			return err

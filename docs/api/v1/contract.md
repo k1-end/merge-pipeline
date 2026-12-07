@@ -1,6 +1,6 @@
 # Go dashboard API v1
 
-This is the API contract for the Go backend and the S7 dashboard. S2 ships staff access and River UI; S3a ships managed Git sources and projects, connection checks, and discovery. Other rows describe the contract their named implementation step will test. [Workflow fixtures](fixtures.json) are shared examples for backend HTTP and frontend browser tests. URLs in the parity matrix refer to the current Laravel routes, not the older Django design.
+This is the API contract for the Go backend and the S7 dashboard. S2 ships staff access and River UI; S3a ships managed Git sources and projects, connection checks, and discovery. S3b.1 adds signed merge request webhooks and staff-only detail with current changes. Detail returns empty discussions and reviews until S3b.2 and S4, respectively. Other rows describe the contract their named implementation step will test. [Workflow fixtures](fixtures.json) are shared examples for backend HTTP and frontend browser tests. URLs in the parity matrix refer to the current Laravel routes, not the older Django design.
 
 A fixture's `response.shape` points to an existing response object in the same file. For a successful edit, that object has the updated resource's values. Angle-bracketed credential values are placeholders, not usable secrets.
 
@@ -26,7 +26,7 @@ Each fixture key below is in [fixtures.json](fixtures.json). The test owner is t
 | `GET /admin/login` | Keep browser URL; bootstrap with `GET /auth/csrf`; React retains the intended same-origin dashboard/queue path and defaults to `/dashboard` | `login_csrf` | S2 staff integration + S7 routing |
 | `POST /admin/login` | `POST /session`; `GET /session` restores identity on reload | `login`, `session`, `errors` | S2 staff integration |
 | `POST /admin/logout` | `DELETE /session`; return to `/admin/login` | `logout` | S2 staff integration + S7 routing |
-| `POST /webhooks/{type}/{source}` | `POST /webhooks/github/{source_id}/` and `/webhooks/gitlab/{source_id}/`; accept the slashless forms without redirecting POST | `github_webhook`, `gitlab_webhook` | S3 webhook integration |
+| `POST /webhooks/{type}/{source}` | `POST /webhooks/github/{source_id}/` and `/webhooks/gitlab/{source_id}/`; accept the slashless forms without redirecting POST | `github_webhook`, `gitlab_webhook` | S3b.1 webhook integration |
 | `GET /horizon` and its metrics API | Staff-only `/admin/queues/` and its embedded read API; direct mutations deliberately unsupported | `queue_ui`, `errors` | S2 queue UI integration |
 | `GET /dashboard/queue-status` | `GET /jobs`, `GET /jobs/{job_id}` for domain-linked app jobs; link to River UI for queue admin | `jobs`, `job` | S4 jobs integration |
 | `POST /dashboard/queue-status/jobs/{task}/cancel` | `POST /jobs/{job_id}/cancel`; only cancellable review jobs. Safe rerun is `POST /reviews/{id}/rerun`, which reserves a fresh job through the review lifecycle | `cancel_job`, `rerun_review` | S4 review lifecycle integration |

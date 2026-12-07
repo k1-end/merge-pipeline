@@ -68,43 +68,62 @@ func (c *Client) Projects(ctx context.Context) iter.Seq2[Project, error] {
 		if c.kind == "gitlab" {
 			path, params = "projects", url.Values{"membership": {"true"}}
 		}
-		params.Set("per_page", strconv.Itoa(pageSize))
-		for page := 1; page <= maxPages; page++ {
-			params.Set("page", strconv.Itoa(page))
-			var batch []struct {
-				ID            int64  `json:"id"`
-				Name          string `json:"name"`
-				FullName      string `json:"full_name"`
-				Namespace     string `json:"path_with_namespace"`
-				HTMLURL       string `json:"html_url"`
-				WebURL        string `json:"web_url"`
-				CloneURL      string `json:"clone_url"`
-				RepoURL       string `json:"http_url_to_repo"`
-				DefaultBranch string `json:"default_branch"`
-			}
-			if err := c.get(ctx, path, params, &batch); err != nil {
+		for row, err := range pages[struct {
+			ID            int64  `json:"id"`
+			Name          string `json:"name"`
+			FullName      string `json:"full_name"`
+			Namespace     string `json:"path_with_namespace"`
+			HTMLURL       string `json:"html_url"`
+			WebURL        string `json:"web_url"`
+			CloneURL      string `json:"clone_url"`
+			RepoURL       string `json:"http_url_to_repo"`
+			DefaultBranch string `json:"default_branch"`
+		}](ctx, c, path, params) {
+			if err != nil {
 				yield(Project{}, err)
 				return
 			}
+			fullName, webURL, cloneURL := row.FullName, row.HTMLURL, row.CloneURL
+			if c.kind == "gitlab" {
+				fullName, webURL, cloneURL = row.Namespace, row.WebURL, row.RepoURL
+			}
+			if row.ID <= 0 || !ValidText(row.Name, 255) || !ValidText(fullName, 1024) {
+				yield(Project{}, &Failure{Message: "Git host returned an invalid project."})
+				return
+			}
+			branch := row.DefaultBranch
+			if !ValidText(branch, 255) {
+				branch = "main"
+			}
+			project := Project{row.ID, row.Name, fullName, SafeLink(webURL), SafeLink(cloneURL), branch}
+			if !yield(project, nil) {
+				return
+			}
+		}
+	}
+}
+
+func pages[T any](ctx context.Context, c *Client, path string, params url.Values) iter.Seq2[T, error] {
+	return func(yield func(T, error) bool) {
+		var zero T
+		query := make(url.Values, len(params)+2)
+		for key, values := range params {
+			query[key] = values
+		}
+		query.Set("per_page", strconv.Itoa(pageSize))
+		for page := 1; page <= maxPages; page++ {
+			query.Set("page", strconv.Itoa(page))
+			var batch []T
+			if err := c.get(ctx, path, query, &batch); err != nil {
+				yield(zero, err)
+				return
+			}
 			if batch == nil || len(batch) > pageSize {
-				yield(Project{}, &Failure{Message: "Git host returned an invalid project page."})
+				yield(zero, &Failure{Message: "Git host returned an invalid page."})
 				return
 			}
 			for _, row := range batch {
-				fullName, webURL, cloneURL := row.FullName, row.HTMLURL, row.CloneURL
-				if c.kind == "gitlab" {
-					fullName, webURL, cloneURL = row.Namespace, row.WebURL, row.RepoURL
-				}
-				if row.ID <= 0 || !ValidText(row.Name, 255) || !ValidText(fullName, 1024) {
-					yield(Project{}, &Failure{Message: "Git host returned an invalid project."})
-					return
-				}
-				branch := row.DefaultBranch
-				if !ValidText(branch, 255) {
-					branch = "main"
-				}
-				project := Project{row.ID, row.Name, fullName, SafeLink(webURL), SafeLink(cloneURL), branch}
-				if !yield(project, nil) {
+				if !yield(row, nil) {
 					return
 				}
 			}
@@ -112,7 +131,7 @@ func (c *Client) Projects(ctx context.Context) iter.Seq2[Project, error] {
 				return
 			}
 		}
-		yield(Project{}, &Failure{Message: "Git host pagination safety limit reached."})
+		yield(zero, &Failure{Message: "Git host pagination safety limit reached."})
 	}
 }
 

@@ -1,0 +1,344 @@
+//go:build integration
+
+package integration_test
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/k1-end/merge-pipeline/internal/gitcatalog"
+	"github.com/k1-end/merge-pipeline/internal/gitremote"
+	"github.com/k1-end/merge-pipeline/internal/gitsync"
+	"github.com/k1-end/merge-pipeline/internal/platform/database"
+	"github.com/k1-end/merge-pipeline/internal/platform/database/dbsql"
+	"github.com/k1-end/merge-pipeline/internal/platform/jobs"
+	"github.com/k1-end/merge-pipeline/internal/platform/secrets"
+	"github.com/k1-end/merge-pipeline/internal/platform/web"
+	"github.com/k1-end/merge-pipeline/internal/staff"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivertype"
+)
+
+type fixtureRevisionArgs struct {
+	RevisionID int64 `json:"revision_id"`
+}
+
+func (fixtureRevisionArgs) Kind() string { return "fixture_revision_intent" }
+
+type fixtureRevisionWorker struct {
+	river.WorkerDefaults[fixtureRevisionArgs]
+	seen chan int64
+}
+
+type holdFixtureRetry struct{}
+
+func (holdFixtureRetry) NextRetry(*rivertype.JobRow) time.Time { return time.Now().Add(time.Hour) }
+
+func (w fixtureRevisionWorker) Work(ctx context.Context, job *river.Job[fixtureRevisionArgs]) error {
+	select {
+	case w.seen <- job.Args.RevisionID:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestWebhookIntakeAndPinnedImport(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Second)
+	defer cancel()
+	pool := newDatabase(t, ctx)
+	if err := database.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	// Fail at COMMIT, after the delivery and River job insert both succeeded.
+	if _, err := pool.Exec(ctx, `
+		CREATE FUNCTION fail_fixture_delivery_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'fixture commit failure'; END $$;
+		CREATE CONSTRAINT TRIGGER fail_fixture_delivery_commit
+		AFTER INSERT ON git_webhook_deliveries DEFERRABLE INITIALLY DEFERRED
+		FOR EACH ROW WHEN (NEW.dedup_key = 'id:commit-failure')
+		EXECUTE FUNCTION fail_fixture_delivery_commit();`); err != nil {
+		t.Fatal(err)
+	}
+	const apiToken, hookSecret = "fixture-api-token", "fixture-hook-secret"
+	base, head, start := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+apiToken {
+			t.Error("fake Git provider did not receive expected authorization")
+		}
+		switch r.URL.Path {
+		case "/github/api/v3/repos/team/service/pulls/9":
+			fmt.Fprintf(w, `{"id":789,"number":9,"title":"Validate configuration","body":"Adds a check.","state":"open","changed_files":1,
+				"created_at":"2026-05-01T09:00:00Z","updated_at":"2026-05-01T09:30:00Z","user":{"login":"dev"},
+				"html_url":"https://github.example/team/service/pull/9","head":{"sha":%q,"ref":"config-check"},
+				"base":{"sha":%q,"ref":"main","repo":{"id":823}}}`, head, base)
+		case "/github/api/v3/repos/team/service/pulls/9/files":
+			io.WriteString(w, `[{"filename":"settings.go","status":"modified","patch":"@@ -1 +1 @@\n-old\n+new\n"}]`)
+		case "/self-managed/api/v4/projects/761/merge_requests/27":
+			fmt.Fprintf(w, `{"id":790,"iid":27,"project_id":761,"target_project_id":761,"title":"Draft change","state":"opened","draft":true,
+				"created_at":"2026-05-01T10:00:00Z","updated_at":"2026-05-01T10:05:00Z","author":{"username":"dev"},
+				"source_branch":"draft-change","target_branch":"main","diff_refs":{"base_sha":%q,"start_sha":%q,"head_sha":%q}}`, base, start, head)
+		case "/self-managed/api/v4/projects/761/merge_requests/27/changes":
+			if r.URL.Query().Get("access_raw_diffs") != "true" {
+				t.Error("GitLab diff did not request the raw diff")
+			}
+			fmt.Fprintf(w, `{"overflow":false,"diff_refs":{"base_sha":%q,"start_sha":%q,"head_sha":%q},
+				"changes":[{"new_path":"new.go","old_path":"old.go","renamed_file":true,"diff":"@@ -1 +1 @@\n-old\n+new\n"}]}`, base, start, head)
+		default:
+			t.Errorf("unexpected upstream route %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+	trustGitFixture(t, upstream)
+	box, err := secrets.New(base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport, err := gitremote.NewTransport(upstream.URL + "=127.0.0.1/32")
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue, err := jobs.NewClient(pool, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog := gitcatalog.New(pool, box, transport)
+	var failIntent atomic.Bool
+	failIntent.Store(true)
+	gitSync := gitsync.New(pool, catalog, func(ctx context.Context, tx pgx.Tx, _ dbsql.GitProject, _ dbsql.GitMergeRequest, revision dbsql.GitRevision) error {
+		if _, err := queue.InsertTx(ctx, tx, fixtureRevisionArgs{RevisionID: revision.ID}, nil); err != nil {
+			return err
+		}
+		if failIntent.Swap(false) {
+			return errors.New("fixture failure after enqueue")
+		}
+		return nil
+	})
+	auth := staff.New(pool, true, nil)
+	if err := auth.Create(ctx, "staff@example.com", "Staff", []byte("fixture-password-long-enough")); err != nil {
+		t.Fatal(err)
+	}
+	router := web.NewRouter(database.Readiness(pool))
+	api := auth.Register(router)
+	catalog.Register(api, queue)
+	gitSync.Register(api)
+	gitSync.RegisterWebhooks(router, queue)
+	serve := func(method, path, body string, headers http.Header, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+		r := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
+		for name, values := range headers {
+			for _, value := range values {
+				r.Header.Add(name, value)
+			}
+		}
+		for _, cookie := range cookies {
+			r.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		return w
+	}
+	check := func(response *httptest.ResponseRecorder, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		if response.Code != want {
+			t.Fatalf("HTTP %d, want %d: %s", response.Code, want, response.Body)
+		}
+		if strings.Contains(response.Body.String(), apiToken) || strings.Contains(response.Body.String(), hookSecret) {
+			t.Fatal("HTTP response leaked a credential")
+		}
+		return response
+	}
+	bootstrap := check(serve("GET", "/api/v1/auth/csrf", "", nil), http.StatusOK)
+	staffHeaders := http.Header{}
+	staffHeaders.Set("Content-Type", "application/json")
+	staffHeaders.Set("X-CSRF-Token", jsonString(t, bootstrap, "csrf_token"))
+	login := check(serve("POST", "/api/v1/session", `{"email":"staff@example.com","password":"fixture-password-long-enough"}`, staffHeaders, bootstrap.Result().Cookies()...), http.StatusOK)
+	staffHeaders.Set("X-CSRF-Token", jsonString(t, login, "csrf_token"))
+	cookies := login.Result().Cookies()
+	createSource := func(kind, baseURL, external, name string) string {
+		t.Helper()
+		sourceBody := fmt.Sprintf(`{"name":%q,"source_type":%q,"base_url":%q,"access_token":%q,"webhook_secret":%q,"sync_enabled":false}`, kind, kind, baseURL, apiToken, hookSecret)
+		sourceID := jsonString(t, check(serve("POST", "/api/v1/sources", sourceBody, staffHeaders, cookies...), http.StatusCreated), "id")
+		projectBody := fmt.Sprintf(`{"source_id":%q,"external_id":%q,"name":%q,"full_name":%q}`, sourceID, external, name, name)
+		check(serve("POST", "/api/v1/projects", projectBody, staffHeaders, cookies...), http.StatusCreated)
+		return "/webhooks/" + kind + "/" + sourceID
+	}
+	github := createSource("github", upstream.URL+"/github/api/v3", "823", "team/service")
+	gitlab := createSource("gitlab", upstream.URL+"/self-managed/api/v4", "761", "team/gitlab")
+	fixtures := readWebhookFixtures(t)
+	gh := fixtures["github_webhook"].Request
+	gl := fixtures["gitlab_webhook"].Request
+	ghSign := func(body string, delivery string) http.Header {
+		mac := hmac.New(sha256.New, []byte(hookSecret))
+		io.WriteString(mac, body)
+		header := http.Header{}
+		header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+		header.Set("X-Github-Event", gh.Headers["X-GitHub-Event"])
+		if delivery != "" {
+			header.Set("X-Github-Delivery", delivery)
+		}
+		return header
+	}
+	githubBody := string(gh.JSON)
+	// The signature covers raw bytes, including insignificant JSON whitespace.
+	check(serve("POST", github+"/", githubBody+" ", ghSign(githubBody, "mismatch")), http.StatusUnauthorized)
+	check(serve("POST", github, "{", nil), http.StatusUnauthorized)
+	check(serve("POST", github, "{", ghSign("{", "invalid")), http.StatusBadRequest)
+	check(serve("POST", github, strings.Repeat(" ", (2<<20)+1), nil), http.StatusRequestEntityTooLarge)
+	badCommit := check(serve("POST", github, githubBody, ghSign(githubBody, "commit-failure")), http.StatusServiceUnavailable)
+	if strings.Contains(badCommit.Body.String(), "job_id") {
+		t.Fatal("failed commit acknowledged the job")
+	}
+	check(serve("GET", "/api/v1/merge-requests/1", "", nil), http.StatusUnauthorized)
+	const duplicates = 8
+	responses := make(chan *httptest.ResponseRecorder, duplicates)
+	for range duplicates {
+		go func() { responses <- serve("POST", github+"/", githubBody, ghSign(githubBody, "same-delivery")) }()
+	}
+	jobID := jsonString(t, check(<-responses, http.StatusAccepted), "job_id")
+	for range duplicates - 1 {
+		if other := jsonString(t, check(<-responses, http.StatusAccepted), "job_id"); other != jobID {
+			t.Fatal("concurrent duplicate booked a second job")
+		}
+	}
+	count := func(query string, want int) {
+		t.Helper()
+		var got int
+		if err := pool.QueryRow(ctx, query).Scan(&got); err != nil || got != want {
+			t.Fatalf("%s returned %d, want %d: %v", query, got, want, err)
+		}
+	}
+	count("SELECT count(*) FROM git_webhook_deliveries", 1)
+	count("SELECT count(*) FROM river_job", 1)
+	workers := jobs.NewWorkers()
+	gitSync.RegisterWorkers(workers)
+	seen := make(chan int64, 4)
+	river.AddWorker(workers, fixtureRevisionWorker{seen: seen})
+	worker, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
+		Workers: workers, Queues: map[string]river.QueueConfig{jobs.DefaultQueue: {MaxWorkers: 1}},
+		RetryPolicy: holdFixtureRetry{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, unsubscribe := worker.Subscribe(river.EventKindJobCompleted, river.EventKindJobCancelled, river.EventKindJobFailed)
+	defer unsubscribe()
+	if err := worker.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		stop, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := worker.Stop(stop); err != nil {
+			t.Errorf("stop importer: %v", err)
+		}
+	}()
+	waitIngest := func(id string, want rivertype.JobState) {
+		t.Helper()
+		for {
+			select {
+			case event := <-events:
+				if event.Job.Kind != "git_ingest_webhook" {
+					continue
+				}
+				if strconv.FormatInt(event.Job.ID, 10) != id || event.Job.State != want {
+					t.Fatalf("ingest job %d state %s, want %s for %s; %v", event.Job.ID, event.Job.State, want, id, event.Job.Errors)
+				}
+				if strings.Contains(string(event.Job.EncodedArgs), apiToken) || strings.Contains(string(event.Job.EncodedArgs), hookSecret) {
+					t.Fatal("ingest job leaked a credential")
+				}
+				return
+			case <-ctx.Done():
+				t.Fatalf("waiting for ingest %s: %v", id, ctx.Err())
+			}
+		}
+	}
+	waitIngest(jobID, rivertype.JobStateRetryable)
+	count("SELECT count(*) FROM git_merge_requests", 0)
+	count("SELECT count(*) FROM git_webhook_deliveries WHERE processed_at IS NOT NULL", 0)
+	count("SELECT count(*) FROM river_job WHERE kind = 'fixture_revision_intent'", 0)
+	retryID, err := strconv.ParseInt(jobID, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := worker.JobRetry(ctx, retryID); err != nil {
+		t.Fatal(err)
+	}
+	waitIngest(jobID, rivertype.JobStateCompleted)
+	noID := jsonString(t, check(serve("POST", github, githubBody, ghSign(githubBody, "")), http.StatusAccepted), "job_id")
+	if repeated := jsonString(t, check(serve("POST", github+"/", githubBody, ghSign(githubBody, "")), http.StatusAccepted), "job_id"); repeated != noID {
+		t.Fatal("same no-ID request queued twice")
+	}
+	waitIngest(noID, rivertype.JobStateCompleted)
+	count("SELECT count(*) FROM git_revisions", 1)
+	count("SELECT count(*) FROM river_job WHERE kind = 'fixture_revision_intent'", 1)
+	getDetail := func(iid int64) *httptest.ResponseRecorder {
+		t.Helper()
+		var id int64
+		if err := pool.QueryRow(ctx, "SELECT id FROM git_merge_requests WHERE external_iid = $1", iid).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return check(serve("GET", fmt.Sprintf("/api/v1/merge-requests/%d", id), "", staffHeaders, cookies...), http.StatusOK)
+	}
+	assertJSONFields(t, getDetail(9), `"title":"Validate configuration"`, `"file_path":"settings.go"`, `"state":"opened"`)
+	glHeaders := http.Header{}
+	glHeaders.Set("X-Gitlab-Event", gl.Headers["X-Gitlab-Event"])
+	glHeaders.Set("X-Gitlab-Event-UUID", gl.Headers["X-Gitlab-Event-UUID"])
+	glHeaders.Set("X-Gitlab-Token", "invalid")
+	check(serve("POST", gitlab, string(gl.JSON), glHeaders), http.StatusUnauthorized)
+	glHeaders.Set("X-Gitlab-Token", hookSecret)
+	glJob := jsonString(t, check(serve("POST", gitlab+"/", string(gl.JSON), glHeaders), http.StatusAccepted), "job_id")
+	waitIngest(glJob, rivertype.JobStateCompleted)
+	assertJSONFields(t, getDetail(27), `"external_iid":"27"`, `"state":"draft"`, `"change_type":"renamed"`, `"old_path":"old.go"`)
+	count("SELECT count(*) FROM git_webhook_deliveries WHERE processed_at IS NOT NULL", 3)
+	count("SELECT count(*) FROM git_revisions WHERE length(start_sha) = 40", 1)
+	var observed []int64
+	for range 2 {
+		select {
+		case revision := <-seen:
+			observed = append(observed, revision)
+		case <-ctx.Done():
+			t.Fatal("revision intent did not reach its worker")
+		}
+	}
+	if observed[0] == observed[1] {
+		t.Fatal("same revision produced more than one intent")
+	}
+}
+
+type webhookFixture struct {
+	Request struct {
+		Headers map[string]string
+		JSON    json.RawMessage
+	}
+}
+
+func readWebhookFixtures(t *testing.T) map[string]webhookFixture {
+	t.Helper()
+	data, err := os.ReadFile("../../../docs/api/v1/fixtures.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixtures map[string]webhookFixture
+	if err := json.Unmarshal(data, &fixtures); err != nil {
+		t.Fatal(err)
+	}
+	return fixtures
+}

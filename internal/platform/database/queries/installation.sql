@@ -10,5 +10,9 @@ SELECT EXISTS (SELECT 1 FROM installation WHERE singleton)
     AND to_regclass('staff_login_attempt') IS NOT NULL
     AND to_regclass('git_sources') IS NOT NULL
     AND to_regclass('git_projects') IS NOT NULL
+    AND to_regclass('git_webhook_deliveries') IS NOT NULL
+    AND to_regclass('git_merge_requests') IS NOT NULL
+    AND to_regclass('git_revisions') IS NOT NULL
+    AND to_regclass('git_revision_changes') IS NOT NULL
     AND to_regclass('river_job') IS NOT NULL
     AND to_regclass('river_queue') IS NOT NULL AS ready;

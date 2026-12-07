@@ -86,7 +86,7 @@ func (w *discoverWorker) Work(ctx context.Context, job *river.Job[discoveryArgs]
 	if source.ConnectionVersion != job.Args.Version || checkDiscoverable(source) != nil {
 		return jobs.Permanent("Git source changed since discovery was queued.")
 	}
-	client, err := s.client(source)
+	client, err := s.ClientForSource(source)
 	if err != nil {
 		return jobs.Permanent(err.Error())
 	}

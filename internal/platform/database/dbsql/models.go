@@ -17,6 +17,25 @@ type AppUser struct {
 	CreatedAt    pgtype.Timestamptz
 }
 
+type GitMergeRequest struct {
+	ID                int64
+	ProjectID         int64
+	ExternalID        int64
+	ExternalIid       int64
+	Title             string
+	Description       string
+	State             string
+	AuthorUsername    string
+	SourceBranch      string
+	TargetBranch      string
+	WebUrl            string
+	OpenedAt          pgtype.Timestamptz
+	ExternalUpdatedAt pgtype.Timestamptz
+	ClosedAt          pgtype.Timestamptz
+	MergedAt          pgtype.Timestamptz
+	CurrentRevisionID pgtype.Int8
+}
+
 type GitProject struct {
 	ID                      int64
 	SourceID                int64
@@ -33,6 +52,24 @@ type GitProject struct {
 	LastSyncedAt            pgtype.Timestamptz
 }
 
+type GitRevision struct {
+	ID             int64
+	MergeRequestID int64
+	BaseSha        string
+	StartSha       string
+	HeadSha        string
+	ImportedAt     pgtype.Timestamptz
+}
+
+type GitRevisionChange struct {
+	ID         int64
+	RevisionID int64
+	FilePath   string
+	OldPath    string
+	ChangeType string
+	Diff       string
+}
+
 type GitSource struct {
 	ID                int64
 	Name              string
@@ -43,6 +80,19 @@ type GitSource struct {
 	IsActive          bool
 	SyncEnabled       bool
 	ConnectionVersion int64
+}
+
+type GitWebhookDelivery struct {
+	ID                int64
+	SourceID          int64
+	SourceBinding     string
+	DedupKey          string
+	EventType         string
+	ProjectExternalID pgtype.Int8
+	RequestIid        pgtype.Int8
+	JobID             pgtype.Int8
+	ReceivedAt        pgtype.Timestamptz
+	ProcessedAt       pgtype.Timestamptz
 }
 
 type Installation struct {

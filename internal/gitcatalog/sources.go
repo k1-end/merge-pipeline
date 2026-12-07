@@ -195,7 +195,8 @@ func binding(row dbsql.GitSource, purpose string) string {
 	return fmt.Sprintf("git-source:%d:%s:%s:%s", row.ID, purpose, row.SourceType, row.BaseUrl)
 }
 
-func (s *Catalog) client(row dbsql.GitSource) (*gitremote.Client, error) {
+// ClientForSource binds the decrypted token to the stored provider and API base.
+func (s *Catalog) ClientForSource(row dbsql.GitSource) (*gitremote.Client, error) {
 	token, err := s.secrets.Open(row.AccessToken, binding(row, "access_token"))
 	if err != nil {
 		return nil, errors.New("Git access token could not be decrypted")
@@ -215,7 +216,7 @@ func (s *Catalog) testSource(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	client, err := s.client(row)
+	client, err := s.ClientForSource(row)
 	if err == nil {
 		err = client.Test(ctx)
 	}
