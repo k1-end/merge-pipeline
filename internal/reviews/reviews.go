@@ -46,26 +46,31 @@ func (e conflict) Error() string { return e.message }
 func (s *Service) reserve(ctx context.Context, queue *river.Client[pgx.Tx], mrID int64) (dbsql.GitReview, error) {
 	var result dbsql.GitReview
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		q := s.queries.WithTx(tx)
-		mr, err := q.LockGitMergeRequest(ctx, mrID)
-		if err != nil {
-			return err
-		}
-		project, err := q.GetGitProject(ctx, mr.ProjectID)
-		if err != nil {
-			return err
-		}
-		source, err := q.GetGitSource(ctx, project.GitProject.SourceID)
-		if err != nil {
-			return err
-		}
-		if !project.GitProject.IsActive || !source.IsActive || !mr.CurrentRevisionID.Valid {
-			return conflict{"review_ineligible", "The request needs an active source, project, and imported revision."}
-		}
-		result, err = reserveRevision(ctx, tx, q, queue, project.GitProject, mr, false)
+		var err error
+		result, err = s.reserveManual(ctx, tx, queue, mrID)
 		return err
 	})
 	return result, err
+}
+
+func (s *Service) reserveManual(ctx context.Context, tx pgx.Tx, queue *river.Client[pgx.Tx], mrID int64) (dbsql.GitReview, error) {
+	q := s.queries.WithTx(tx)
+	mr, err := q.LockGitMergeRequest(ctx, mrID)
+	if err != nil {
+		return dbsql.GitReview{}, err
+	}
+	project, err := q.GetGitProject(ctx, mr.ProjectID)
+	if err != nil {
+		return dbsql.GitReview{}, err
+	}
+	source, err := q.GetGitSource(ctx, project.GitProject.SourceID)
+	if err != nil {
+		return dbsql.GitReview{}, err
+	}
+	if !project.GitProject.IsActive || !source.IsActive || !mr.CurrentRevisionID.Valid {
+		return dbsql.GitReview{}, conflict{"review_ineligible", "The request needs an active source, project, and imported revision."}
+	}
+	return reserveRevision(ctx, tx, q, queue, project.GitProject, mr, false)
 }
 
 func reserveRevision(ctx context.Context, tx pgx.Tx, q *dbsql.Queries, queue *river.Client[pgx.Tx], project dbsql.GitProject, mr dbsql.GitMergeRequest, automatic bool) (dbsql.GitReview, error) {
@@ -103,6 +108,9 @@ func bigint(id int64) pgtype.Int8 { return pgtype.Int8{Int64: id, Valid: true} }
 
 func (s *Service) RegisterWorkers(workers *river.Workers) {
 	river.AddWorker(workers, &reviewWorker{service: s})
+	river.AddWorker(workers, &automaticWorker{service: s})
+	river.AddWorker(workers, &batchWorker{service: s})
+	river.AddWorker(workers, &recoveryWorker{service: s})
 }
 
 type reviewWorker struct {
@@ -136,6 +144,7 @@ func (w *reviewWorker) Work(ctx context.Context, job *river.Job[reviewJob]) erro
 	status := "completed"
 	var message pgtype.Text
 	var providerFailure *ai.Failure
+	var skipped conflict
 	if runErr != nil {
 		status = "queued"
 		message = pgtype.Text{String: "Review attempt failed.", Valid: true}
@@ -147,6 +156,10 @@ func (w *reviewWorker) Work(ctx context.Context, job *river.Job[reviewJob]) erro
 		}
 		if job.Attempt >= job.MaxAttempts {
 			status = "failed"
+		}
+		if errors.As(runErr, &skipped) {
+			status = "cancelled"
+			message.String = skipped.message
 		}
 	}
 	finish := dbsql.FinishGitReviewParams{ID: review.ID, Status: status, ErrorMessage: message, DurationMs: time.Since(started).Milliseconds(),
@@ -202,6 +215,9 @@ func (w *reviewWorker) Work(ctx context.Context, job *river.Job[reviewJob]) erro
 	if status == "failed" && providerFailure != nil && !providerFailure.Retryable {
 		return jobs.Permanent(message.String)
 	}
+	if status == "cancelled" {
+		return jobs.Permanent(message.String)
+	}
 	if runErr != nil {
 		return errors.New(message.String)
 	}
@@ -224,6 +240,9 @@ func (s *Service) runReview(ctx context.Context, review dbsql.GitReview) (ai.Res
 	if !project.GitProject.IsActive || !source.IsActive {
 		return ai.Result{}, &ai.Failure{Message: "The Git source or project is inactive."}
 	}
+	if review.Automatic && (!automaticEligible(project.GitProject, mr.GitMergeRequest) || mr.GitMergeRequest.CurrentRevisionID != bigint(review.RevisionID)) {
+		return ai.Result{}, conflict{"review_ineligible", "The automatic review no longer matches the current request or settings."}
+	}
 	provider, err := s.queries.GetAIProvider(ctx, review.ProviderID)
 	if err != nil {
 		return ai.Result{}, err
@@ -234,6 +253,13 @@ func (s *Service) runReview(ctx context.Context, review dbsql.GitReview) (ai.Res
 	changes, err := s.queries.ListGitRevisionChanges(ctx, review.RevisionID)
 	if err != nil {
 		return ai.Result{}, err
+	}
+	current, err := s.queries.GetGitReview(ctx, review.ID)
+	if err != nil {
+		return ai.Result{}, err
+	}
+	if current.Status != "running" || current.Attempt != review.Attempt {
+		return ai.Result{}, conflict{"review_ineligible", "This review attempt is no longer active."}
 	}
 	return s.runner.Review(ctx, provider, mr.GitMergeRequest, changes)
 }

@@ -82,6 +82,20 @@ type GitProject struct {
 	AiProviderID            pgtype.Int8
 }
 
+type GitRequestReviewList struct {
+	ID                int64
+	ExternalIid       int64
+	Title             string
+	AuthorUsername    string
+	State             string
+	ProjectID         int64
+	Project           string
+	ExternalUpdatedAt pgtype.Timestamptz
+	OpenedAt          pgtype.Timestamptz
+	ReviewID          int64
+	ReviewStatus      string
+}
+
 type GitReview struct {
 	ID              int64
 	MergeRequestID  int64
@@ -104,6 +118,12 @@ type GitReview struct {
 	ErrorMessage    pgtype.Text
 	CreatedAt       pgtype.Timestamptz
 	CompletedAt     pgtype.Timestamptz
+}
+
+type GitReviewBatch struct {
+	JobID     int64
+	AfterID   int64
+	ThroughID int64
 }
 
 type GitReviewFinding struct {

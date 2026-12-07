@@ -27,7 +27,7 @@
 
 ## Execution order
 
-`S1 → S2 → S3a → S3b.1 → S3b.2 → S4a → S4b → (S5 and S6 in parallel) → S7 completion → S8`. S7 can start from S2's API fixtures in parallel with S3–S6; merge it only after the full backend API is available. Use separate changesets against `main`. Steps S3b–S6 and S8 merit the most careful review. Keep Laravel runnable through S7: before cutover, rollback is dropping or reverting a Go changeset and recreating its disposable environment as needed, not reversing Laravel migrations.
+`S1 → S2 → S3a → S3b.1 → S3b.2 → S4a → S4b → (S5a → S5b → S5c, alongside S6) → S7 completion → S8`. S7 can start from S2's API fixtures in parallel with S3–S6; merge it only after the full backend API is available. Use separate changesets against `main`. Steps S3b–S6 and S8 merit the most careful review. Keep Laravel runnable through S7: before cutover, rollback is dropping or reverting a Go changeset and recreating its disposable environment as needed, not reversing Laravel migrations.
 
 ### S1 — Runnable Go foundation
 
@@ -78,12 +78,26 @@ Add merge request filters, batch review, automatic eligibility by revision (incl
 - **Owns:** Job controls and dashboard/review listing APIs, automatic revision producer, and review recovery.
 - **Gate:** Cancelled or stale automatic jobs do not call providers; inactive and ineligible draft requests are skipped. Exercise staff cancellation with CSRF and assert both the River job and domain review settle consistently. Verify crash recovery, filter parity and batch reservation.
 
-### S5 — Complete provider and repository-cache parity
+### S5a — HTTP provider parity
 
-Port the configured HTTP provider types (OpenAI, Anthropic, Ollama, vLLM, custom) and both OpenCode modes from [`AiReviewRunner.php`](../app/Services/AiReviewRunner.php), [`OpenCodeSettings.php`](../app/Services/OpenCodeSettings.php), and [`RepositoryCache.php`](../app/Services/RepositoryCache.php). Preserve provider selection, connection tests, budget checks, token accounting, cache clone/refresh, and safe log streaming. Run OpenCode with the deployment's read-only review agent and a pinned diff in an isolated scratch directory; do not load repository configuration or send repo data during a connection test. Pass secrets separately from command arguments and terminate child processes on cancel/timeout.
+Port the configured HTTP provider types (OpenAI, Anthropic, Ollama, vLLM, custom) and connection tests from [`AiReviewRunner.php`](../app/Services/AiReviewRunner.php). Preserve provider selection, budget checks, token accounting and safe logs.
 
-- **Owns:** provider adapter and repository-cache implementations behind the S4 interfaces.
-- **Gate:** HTTP fakes cover provider options, budgeting, timeouts, and endpoint changes; no old key or diff reaches an unapproved destination. Temporary Git repositories and a fake OpenCode binary verify clone-origin checks, pinned inputs, isolated config, cancellation, cache permissions, and no leak to logs or API payloads. Run one real OpenCode smoke on a disposable repo before cutover.
+- **Owns:** HTTP provider adapters and provider test status behind the S4 interface.
+- **Gate:** HTTP fakes cover provider options, budgeting, timeouts, and endpoint changes; no old key or diff reaches an unapproved destination. Connection tests send no repository data.
+
+### S5b — Repository cache
+
+Port cache clone, refresh and pinned diff generation from [`RepositoryCache.php`](../app/Services/RepositoryCache.php) for S5c.
+
+- **Owns:** cache lifecycle, clone-cache job and API, and pinned Git diff generation.
+- **Gate:** Temporary Git repositories verify clone-origin checks, pinned inputs, cache permissions, cancellation, and no leaks to logs or API payloads.
+
+### S5c — OpenCode providers
+
+Port both OpenCode modes from [`AiReviewRunner.php`](../app/Services/AiReviewRunner.php) and [`OpenCodeSettings.php`](../app/Services/OpenCodeSettings.php). Use the deployment's read-only review agent with a pinned diff in an isolated scratch directory, never load repository configuration, and send no repository data during a connection test. Pass secrets separately from command arguments and terminate child processes on cancel/timeout.
+
+- **Owns:** OpenCode settings, isolated runner, and safe log streaming.
+- **Gate:** A fake OpenCode binary verifies pinned inputs, isolated config, cancellation, and no leaks to logs or API payloads. Run one real OpenCode smoke on a disposable repo before cutover.
 
 ### S6 — Inline publication, remote state, and size labels
 

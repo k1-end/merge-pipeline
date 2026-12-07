@@ -51,6 +51,14 @@ type fixtureRevisionWorker struct {
 
 type holdFixtureRetry struct{}
 
+type fixtureReviewRecovery struct{}
+
+func (fixtureReviewRecovery) Kind() string { return "review_recovery" }
+
+type fixtureGitSchedule struct{}
+
+func (fixtureGitSchedule) Kind() string { return "git_sync_schedule" }
+
 func (holdFixtureRetry) NextRetry(*rivertype.JobRow) time.Time { return time.Now().Add(time.Hour) }
 
 func (w fixtureRevisionWorker) Work(ctx context.Context, job *river.Job[fixtureRevisionArgs]) error {
@@ -83,15 +91,24 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	base, head, start := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	var githubClosed, commentDeleted atomic.Bool
 	var aiStatus atomic.Int32
+	var aiCalls atomic.Int32
+	var blockAI atomic.Bool
+	aiStarted := make(chan struct{}, 1)
 	aiStatus.Store(http.StatusServiceUnavailable)
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/ai/v1/chat/completions" {
+			aiCalls.Add(1)
 			if r.Header.Get("Authorization") != "Bearer "+aiKey {
 				t.Error("AI provider did not receive its bound credential")
 			}
 			body, err := io.ReadAll(r.Body)
 			if err != nil || !strings.Contains(string(body), "settings.go") || !strings.Contains(string(body), "review-model") {
 				t.Error("review did not include the pinned file and configured model")
+			}
+			if blockAI.Load() {
+				aiStarted <- struct{}{}
+				<-r.Context().Done()
+				return
 			}
 			if status := int(aiStatus.Load()); status != http.StatusOK {
 				http.Error(w, aiKey, status)
@@ -433,6 +450,11 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	assertJSONFields(t, getDetail(10), `"state":"closed"`)
 	count("SELECT count(*) FROM git_merge_requests WHERE external_iid = 11", 0)
 	assertJSONFields(t, check(serve("GET", "/api/v1/sync-logs", "", staffHeaders, cookies...), http.StatusOK), `"operation":"replay"`, `"status":"completed"`)
+	schedule, err := worker.Insert(ctx, fixtureGitSchedule{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForEvent(t, ctx, events, schedule.Job.ID, rivertype.JobStateCompleted)
 	count("SELECT count(*) FROM git_sync_checkpoints", 3)
 	count("SELECT count(*) FROM river_job WHERE kind = 'git_sync_project' AND args->>'automatic' = 'true'", 0)
 	if _, err := pool.Exec(ctx, `UPDATE git_webhook_deliveries SET processed_at = now() - interval '31 days' WHERE dedup_key = 'id:discussion-deleted'`); err != nil {
@@ -505,6 +527,129 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	}
 	waitReview(actionID, rivertype.JobStateDiscarded)
 	assertJSONFields(t, check(serve("GET", detailPath, "", staffHeaders, cookies...), http.StatusOK), `"status":"failed"`, `AI provider returned HTTP 503.`)
+	aiStatus.Store(http.StatusOK)
+	blockAI.Store(true)
+	rerun := check(serve("POST", detailPath+"/rerun", "", staffHeaders, cookies...), http.StatusAccepted)
+	runID := jsonString(t, rerun, "job_id")
+	runPath := "/api/v1/jobs/" + runID
+	select {
+	case <-aiStarted:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	assertJSONFields(t, check(serve("GET", runPath, "", staffHeaders, cookies...), http.StatusOK), `"state":"running"`, `"cancellable":true`)
+	check(serve("POST", runPath+"/cancel", "", nil, cookies...), http.StatusForbidden)
+	assertJSONFields(t, check(serve("POST", runPath+"/cancel", "", staffHeaders, cookies...), http.StatusOK), `"state":"cancelled"`)
+	cancelledID, _ := strconv.ParseInt(runID, 10, 64)
+	waitReview(cancelledID, rivertype.JobStateCancelled)
+	blockAI.Store(false)
+	count("SELECT count(*) FROM git_reviews WHERE status = 'cancelled'", 1)
+	count("SELECT count(*) FROM git_review_findings", 1)
+	assertJSONFields(t, getDetail(9), `"reviews":[{`, `"status":"cancelled"`)
+	assertJSONFields(t, check(serve("GET", "/api/v1/dashboard", "", staffHeaders, cookies...), http.StatusOK), `"unresolved":1`)
+	check(serve("GET", "/api/v1/jobs", "", staffHeaders, cookies...), http.StatusOK)
+	check(serve("GET", "/api/v1/reviews", "", staffHeaders, cookies...), http.StatusOK)
+	filters := "?status=closed&author=dev&name=configuration&review_status=cancelled"
+	assertJSONFields(t, check(serve("GET", "/api/v1/merge-requests"+filters, "", staffHeaders, cookies...), http.StatusOK), `"total":1`, `"title":"Validate configuration"`)
+	batch := check(serve("POST", "/api/v1/merge-requests/review-filtered", `{"status":"closed","author":"dev","name":"configuration","review_status":"cancelled"}`, staffHeaders, cookies...), http.StatusAccepted)
+	batchID, _ := strconv.ParseInt(jsonString(t, batch, "job_id"), 10, 64)
+	waitReview(batchID, rivertype.JobStateCompleted)
+	var batchReviewJob int64
+	if err := pool.QueryRow(ctx, `SELECT job_id FROM git_reviews ORDER BY id DESC LIMIT 1`).Scan(&batchReviewJob); err != nil {
+		t.Fatal(err)
+	}
+	waitReview(batchReviewJob, rivertype.JobStateCompleted)
+	count("SELECT count(*) FROM git_reviews WHERE status = 'completed'", 2)
+	count("SELECT count(*) FROM git_review_batches", 0)
+	if _, err := pool.Exec(ctx, `UPDATE git_reviews SET status='running', completed_at=NULL WHERE job_id=$1`, batchReviewJob); err != nil {
+		t.Fatal(err)
+	}
+	recovery, err := worker.Insert(ctx, fixtureReviewRecovery{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitReview(recovery.Job.ID, rivertype.JobStateCompleted)
+	count("SELECT count(*) FROM git_reviews WHERE error_message = 'Review job ended without a result.'", 1)
+	count("SELECT count(*) FROM git_reviews WHERE status IN ('running','queued')", 0)
+	if _, err := pool.Exec(ctx, `UPDATE git_merge_requests SET state='draft' WHERE project_id=$1 AND external_iid=9`, projectID); err != nil {
+		t.Fatal(err)
+	}
+	check(serve("PATCH", projectPath, `{"auto_review_enabled":true}`, staffHeaders, cookies...), http.StatusOK)
+	intent := reviews.AutomaticIntent(queue)
+	enqueueIntent := func(stale bool) {
+		t.Helper()
+		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			q := dbsql.New(tx)
+			id, _ := strconv.ParseInt(requestID, 10, 64)
+			request, err := q.LockGitMergeRequest(ctx, id)
+			if err != nil {
+				return err
+			}
+			project, err := q.GetGitProject(ctx, projectID)
+			if err != nil {
+				return err
+			}
+			revision, err := q.GetGitRevision(ctx, request.CurrentRevisionID.Int64)
+			if err != nil {
+				return err
+			}
+			if stale {
+				revision.ID++
+			}
+			return intent(ctx, tx, project.GitProject, request, revision)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	enqueueIntent(false)
+	count("SELECT count(*) FROM river_job WHERE kind = 'review_automatic'", 0)
+	check(serve("PATCH", projectPath, `{"review_on_draft":true}`, staffHeaders, cookies...), http.StatusOK)
+	autoJobID := func() int64 {
+		t.Helper()
+		var id int64
+		if err := pool.QueryRow(ctx, `SELECT max(id) FROM river_job WHERE kind = 'review_automatic'`).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	calls := aiCalls.Load()
+	enqueueIntent(true)
+	waitReview(autoJobID(), rivertype.JobStateCompleted)
+	count("SELECT count(*) FROM git_reviews WHERE automatic", 0)
+	if aiCalls.Load() != calls {
+		t.Fatal("stale revision called the provider")
+	}
+	enqueueIntent(false)
+	waitReview(autoJobID(), rivertype.JobStateCompleted)
+	var autoReviewJob int64
+	if err := pool.QueryRow(ctx, `SELECT job_id FROM git_reviews WHERE automatic`).Scan(&autoReviewJob); err != nil {
+		t.Fatal(err)
+	}
+	waitReview(autoReviewJob, rivertype.JobStateCompleted)
+	enqueueIntent(false)
+	waitReview(autoJobID(), rivertype.JobStateCompleted)
+	count("SELECT count(*) FROM git_reviews WHERE automatic AND status = 'completed'", 1)
+	if aiCalls.Load() != calls+1 {
+		t.Fatal("automatic review did not run exactly once")
+	}
+}
+
+func waitForEvent(t *testing.T, ctx context.Context, events <-chan *river.Event, id int64, state rivertype.JobState) {
+	t.Helper()
+	for {
+		select {
+		case event := <-events:
+			if event.Job.ID == id {
+				if event.Job.State != state {
+					t.Fatalf("unexpected job state: %d %s %v", id, event.Job.State, event.Job.Errors)
+				}
+				return
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
 }
 
 type webhookFixture struct {

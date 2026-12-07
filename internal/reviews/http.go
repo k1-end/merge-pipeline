@@ -13,6 +13,13 @@ import (
 )
 
 func (s *Service) Register(api *gin.RouterGroup, queue *river.Client[pgx.Tx]) {
+	api.GET("/dashboard", s.dashboard)
+	api.GET("/merge-requests", s.listRequests)
+	api.POST("/merge-requests/review-filtered", func(c *gin.Context) { enqueueBatch(c, queue) })
+	api.GET("/reviews", s.listReviews)
+	api.GET("/jobs", s.listJobs)
+	api.GET("/jobs/:id", s.job)
+	api.POST("/jobs/:id/cancel", func(c *gin.Context) { s.cancelJob(c, queue) })
 	api.POST("/merge-requests/:id/review", func(c *gin.Context) {
 		id, ok := pathID(c)
 		if !ok {
@@ -27,6 +34,28 @@ func (s *Service) Register(api *gin.RouterGroup, queue *river.Client[pgx.Tx]) {
 	})
 	api.GET("/reviews/:id", s.detail)
 	api.GET("/reviews/:id/execution-log", s.logs)
+	api.POST("/reviews/:id/rerun", func(c *gin.Context) {
+		id, ok := pathID(c)
+		if !ok {
+			return
+		}
+		ctx := c.Request.Context()
+		previous, err := s.queries.GetGitReview(ctx, id)
+		if err != nil {
+			fail(c, err)
+			return
+		}
+		if previous.Status == "queued" || previous.Status == "running" {
+			fail(c, conflict{"review_exists", "Wait for the active review to finish or cancel it before rerunning."})
+			return
+		}
+		row, err := s.reserve(ctx, queue, previous.MergeRequestID)
+		if err != nil {
+			fail(c, err)
+			return
+		}
+		c.JSON(http.StatusAccepted, gin.H{"job_id": idString(row.JobID.Int64), "review_id": idString(row.ID)})
+	})
 }
 
 func idString(id int64) string { return strconv.FormatInt(id, 10) }

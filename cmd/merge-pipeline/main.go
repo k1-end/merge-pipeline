@@ -84,7 +84,11 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 			return err
 		}
 		catalog = gitcatalog.New(pool, box, transport)
-		gitSync = gitsync.New(pool, catalog, nil)
+		enqueuer, err := jobs.NewClient(pool, nil, logger)
+		if err != nil {
+			return err
+		}
+		gitSync = gitsync.New(pool, catalog, reviews.AutomaticIntent(enqueuer))
 		if command == "web" || command == "worker" {
 			aiTransport, err := gitremote.NewTransport(os.Getenv("MERGE_PIPELINE_AI_PRIVATE_ENDPOINTS"))
 			if err != nil {
@@ -149,6 +153,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 			return err
 		}
 		gitsync.RegisterSchedule(client)
+		reviews.RegisterSchedule(client)
 		return jobs.Run(ctx, client)
 	case "sync", "reconcile", "replay", "prune-webhooks":
 		return runSyncCommand(ctx, pool, gitSync, args, out, logger)

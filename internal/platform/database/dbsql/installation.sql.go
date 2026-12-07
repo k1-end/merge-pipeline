@@ -47,6 +47,8 @@ SELECT EXISTS (SELECT 1 FROM installation WHERE singleton)
     AND to_regclass('git_reviews') IS NOT NULL
     AND to_regclass('git_review_findings') IS NOT NULL
     AND to_regclass('git_review_logs') IS NOT NULL
+    AND to_regclass('git_review_batches') IS NOT NULL
+    AND to_regclass('git_request_review_list') IS NOT NULL
     AND to_regclass('river_job') IS NOT NULL
     AND to_regclass('river_queue') IS NOT NULL AS ready
 `
