@@ -31,6 +31,7 @@ import (
 	"github.com/k1-end/merge-pipeline/internal/platform/jobs"
 	"github.com/k1-end/merge-pipeline/internal/platform/secrets"
 	"github.com/k1-end/merge-pipeline/internal/platform/web"
+	"github.com/k1-end/merge-pipeline/internal/repocache"
 	"github.com/k1-end/merge-pipeline/internal/reviews"
 	"github.com/k1-end/merge-pipeline/internal/staff"
 	"github.com/riverqueue/river"
@@ -216,6 +217,7 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	catalog := gitcatalog.New(pool, box, transport)
 	providerService := ai.New(pool, box, transport, 10)
 	reviewService := reviews.New(pool, providerService, nil)
+	repositoryCache := repocache.New(pool, catalog, t.TempDir())
 	var failIntent atomic.Bool
 	failIntent.Store(true)
 	gitSync := gitsync.New(pool, catalog, func(ctx context.Context, tx pgx.Tx, _ dbsql.GitProject, _ dbsql.GitMergeRequest, revision dbsql.GitRevision) error {
@@ -236,6 +238,7 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	catalog.Register(api, queue)
 	providerService.Register(api, queue)
 	reviewService.Register(api, queue)
+	repositoryCache.Register(api, queue)
 	gitSync.Register(api, queue)
 	gitSync.RegisterWebhooks(router, queue)
 	serve := func(method, path, body string, headers http.Header, cookies ...*http.Cookie) *httptest.ResponseRecorder {
@@ -328,6 +331,7 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	gitSync.RegisterWorkers(workers)
 	providerService.RegisterWorkers(workers)
 	reviewService.RegisterWorkers(workers)
+	repositoryCache.RegisterWorkers(workers)
 	seen := make(chan int64, 4)
 	river.AddWorker(workers, fixtureRevisionWorker{seen: seen})
 	worker, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
@@ -671,6 +675,14 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	testProvider()
 	assertJSONFields(t, check(serve("PATCH", providerPath, fmt.Sprintf(`{"api_base_url":%q}`, upstream.URL+"/rebound/v1"), staffHeaders, cookies...), http.StatusOK), `"has_api_key":false`, `"last_test":null`)
 	testProvider()
+	updated := check(serve("PATCH", projectPath, fmt.Sprintf(`{"clone_url":%q}`, upstream.URL+"/wrong/path.git"), staffHeaders, cookies...), http.StatusOK)
+	assertJSONFields(t, updated, `"cache_status":"missing"`)
+	cachePath := projectPath + "/clone-cache"
+	check(serve("POST", cachePath, "", nil, cookies...), http.StatusForbidden)
+	cache := check(serve("POST", cachePath, "", staffHeaders, cookies...), http.StatusAccepted)
+	cacheID, _ := strconv.ParseInt(jsonString(t, cache, "job_id"), 10, 64)
+	waitReview(cacheID, rivertype.JobStateCancelled)
+	assertJSONFields(t, check(serve("GET", projectPath, "", staffHeaders, cookies...), http.StatusOK), `"cache_status":"failed"`, `Clone URL must match the configured Git host and repository.`)
 }
 
 func waitForEvent(t *testing.T, ctx context.Context, events <-chan *river.Event, id int64, state rivertype.JobState) {

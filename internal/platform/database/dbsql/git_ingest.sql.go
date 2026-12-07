@@ -157,7 +157,7 @@ func (q *Queries) GetGitMergeRequestIdentity(ctx context.Context, arg GetGitMerg
 }
 
 const getGitProjectByExternalID = `-- name: GetGitProjectByExternalID :one
-SELECT id, source_id, external_id, name, full_name, web_url, clone_url, default_branch, is_active, auto_review_enabled, review_on_draft, auto_post_comments_enabled, last_synced_at, ai_provider_id FROM git_projects WHERE source_id = $1 AND external_id = $2
+SELECT id, source_id, external_id, name, full_name, web_url, clone_url, default_branch, is_active, auto_review_enabled, review_on_draft, auto_post_comments_enabled, last_synced_at, ai_provider_id, cache_status, cache_error, cache_job_id FROM git_projects WHERE source_id = $1 AND external_id = $2
 `
 
 type GetGitProjectByExternalIDParams struct {
@@ -183,6 +183,9 @@ func (q *Queries) GetGitProjectByExternalID(ctx context.Context, arg GetGitProje
 		&i.AutoPostCommentsEnabled,
 		&i.LastSyncedAt,
 		&i.AiProviderID,
+		&i.CacheStatus,
+		&i.CacheError,
+		&i.CacheJobID,
 	)
 	return i, err
 }

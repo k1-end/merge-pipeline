@@ -25,6 +25,7 @@ import (
 	"github.com/k1-end/merge-pipeline/internal/platform/secrets"
 	"github.com/k1-end/merge-pipeline/internal/platform/web"
 	"github.com/k1-end/merge-pipeline/internal/queueui"
+	"github.com/k1-end/merge-pipeline/internal/repocache"
 	"github.com/k1-end/merge-pipeline/internal/reviews"
 	"github.com/k1-end/merge-pipeline/internal/staff"
 )
@@ -74,6 +75,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 	var gitSync *gitsync.Service
 	var aiProviders *ai.Service
 	var reviewService *reviews.Service
+	var repositoryCache *repocache.Service
 	if command == "web" || command == "worker" || command == "reconcile" || command == "replay" {
 		box, err := secrets.New(os.Getenv("MERGE_PIPELINE_ENCRYPTION_KEY"))
 		if err != nil {
@@ -103,6 +105,11 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 			}
 			aiProviders = ai.New(pool, box, aiTransport, budget)
 			reviewService = reviews.New(pool, aiProviders, nil)
+			cacheDir := os.Getenv("MERGE_PIPELINE_REPOSITORY_CACHE")
+			if cacheDir == "" {
+				cacheDir = "/home/merge-pipeline/repository-cache"
+			}
+			repositoryCache = repocache.New(pool, catalog, cacheDir)
 		}
 	}
 
@@ -139,6 +146,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 		catalog.Register(api, client)
 		aiProviders.Register(api, client)
 		reviewService.Register(api, client)
+		repositoryCache.Register(api, client)
 		gitSync.Register(api, client)
 		gitSync.RegisterWebhooks(router, client)
 		logger.Info("starting HTTP server", "address", addr)
@@ -149,6 +157,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 		gitSync.RegisterWorkers(workers)
 		aiProviders.RegisterWorkers(workers)
 		reviewService.RegisterWorkers(workers)
+		repositoryCache.RegisterWorkers(workers)
 		client, err := jobs.NewClient(pool, workers, logger)
 		if err != nil {
 			return err

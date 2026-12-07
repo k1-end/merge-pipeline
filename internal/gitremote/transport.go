@@ -103,16 +103,12 @@ func (t *Transport) httpClient(origin *url.URL) *http.Client {
 			if err != nil || host != origin.Hostname() || port != originPort(origin) {
 				return nil, errUnapproved
 			}
-			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+			ips, err := t.resolve(ctx, origin)
 			if err != nil {
 				return nil, err
 			}
 			lastErr := errUnapproved
 			for _, ip := range ips {
-				ip = ip.Unmap()
-				if !t.allowed(origin.Host, ip) {
-					continue
-				}
 				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
 				if err == nil {
 					return conn, nil
@@ -123,6 +119,23 @@ func (t *Transport) httpClient(origin *url.URL) *http.Client {
 		},
 	}
 	return limits.ProviderClient(transport)
+}
+
+func (t *Transport) resolve(ctx context.Context, origin *url.URL) ([]netip.Addr, error) {
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", origin.Hostname())
+	if err != nil {
+		return nil, err
+	}
+	approved := make([]netip.Addr, 0, len(ips))
+	for _, ip := range ips {
+		if t.allowed(origin.Host, ip.Unmap()) {
+			approved = append(approved, ip.Unmap())
+		}
+	}
+	if len(approved) == 0 {
+		return nil, errUnapproved
+	}
+	return approved, nil
 }
 
 func originPort(origin *url.URL) string {

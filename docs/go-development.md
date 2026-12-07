@@ -17,6 +17,8 @@ merge-pipeline prune-webhooks
 
 For a manual review, configure an active OpenAI, Anthropic, Ollama, vLLM, or custom HTTP provider and bind it to the project or make it the default. `POST /api/v1/providers/{id}/test` queues a model connection test without repository data. `POST /api/v1/merge-requests/{id}/review` queues a review of the already imported revision. The review detail and execution log APIs show the result. For a private HTTPS AI endpoint, configure `MERGE_PIPELINE_AI_PRIVATE_ENDPOINTS` using the same `origin=CIDR` syntax as Git; the two approvals are independent. The estimated per-request cost limit is `MERGE_PIPELINE_REVIEW_BUDGET_USD` (default 10).
 
+`POST /api/v1/projects/{id}/clone-cache` clones or refreshes the project's bare Git cache. Clone URLs must match the project path and configured Git host; public GitHub maps `api.github.com` to `github.com`. Git uses verified HTTPS with redirects disabled. The Compose worker keeps a private repository-cache volume. For a standalone worker, set `MERGE_PIPELINE_REPOSITORY_CACHE` to its private cache directory if the default `/home/merge-pipeline/repository-cache` is unavailable.
+
 ## Start the isolated stack
 
 ```sh

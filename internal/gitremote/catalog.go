@@ -29,10 +29,11 @@ type Failure struct {
 func (e *Failure) Error() string { return e.Message }
 
 type Client struct {
-	kind  string
-	base  *url.URL
-	token string
-	http  *http.Client
+	kind      string
+	base      *url.URL
+	token     string
+	http      *http.Client
+	transport *Transport
 }
 
 type Project struct {
@@ -48,7 +49,7 @@ func (t *Transport) Client(kind, base, token string) (*Client, error) {
 	if token == "" {
 		return nil, &Failure{Message: "Git source has no access token."}
 	}
-	return &Client{kind: kind, base: endpoint, token: token, http: t.httpClient(endpoint)}, nil
+	return &Client{kind: kind, base: endpoint, token: token, http: t.httpClient(endpoint), transport: t}, nil
 }
 
 func (c *Client) Test(ctx context.Context) error {

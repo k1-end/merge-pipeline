@@ -90,6 +90,9 @@ type GitProject struct {
 	AutoPostCommentsEnabled bool
 	LastSyncedAt            pgtype.Timestamptz
 	AiProviderID            pgtype.Int8
+	CacheStatus             string
+	CacheError              pgtype.Text
+	CacheJobID              pgtype.Int8
 }
 
 type GitRequestReviewList struct {

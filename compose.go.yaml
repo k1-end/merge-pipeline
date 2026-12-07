@@ -73,6 +73,8 @@ services:
       target: worker
     command: [worker]
     environment: *app-env
+    volumes:
+      - repository_cache:/home/merge-pipeline/repository-cache
     depends_on:
       migrate: {condition: service_completed_successfully}
     init: true
@@ -81,3 +83,4 @@ services:
 
 volumes:
   postgres_data:
+  repository_cache:

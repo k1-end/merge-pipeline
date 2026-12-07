@@ -58,7 +58,10 @@ func projectJSON(row dbsql.GitProject, source, provider string) projectView {
 		ID: row.ID, SourceID: row.SourceID, Source: source, ExternalID: row.ExternalID,
 		Name: row.Name, FullName: row.FullName, WebURL: row.WebUrl, CloneURL: row.CloneUrl,
 		DefaultBranch: row.DefaultBranch, Active: row.IsActive, AutoReview: row.AutoReviewEnabled,
-		ReviewDrafts: row.ReviewOnDraft, AutoPublish: row.AutoPostCommentsEnabled, CacheStatus: "missing",
+		ReviewDrafts: row.ReviewOnDraft, AutoPublish: row.AutoPostCommentsEnabled, CacheStatus: row.CacheStatus,
+	}
+	if row.CacheError.Valid {
+		view.CacheError = &row.CacheError.String
 	}
 	if row.AiProviderID.Valid {
 		id := strconv.FormatInt(row.AiProviderID.Int64, 10)

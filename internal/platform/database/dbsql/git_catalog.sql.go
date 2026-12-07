@@ -36,7 +36,7 @@ func (q *Queries) CountGitSources(ctx context.Context) (int64, error) {
 const createGitProject = `-- name: CreateGitProject :one
 INSERT INTO git_projects (source_id, external_id, name, full_name, web_url, clone_url,
     default_branch, is_active, auto_review_enabled, review_on_draft, auto_post_comments_enabled, ai_provider_id)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id, source_id, external_id, name, full_name, web_url, clone_url, default_branch, is_active, auto_review_enabled, review_on_draft, auto_post_comments_enabled, last_synced_at, ai_provider_id
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id, source_id, external_id, name, full_name, web_url, clone_url, default_branch, is_active, auto_review_enabled, review_on_draft, auto_post_comments_enabled, last_synced_at, ai_provider_id, cache_status, cache_error, cache_job_id
 `
 
 type CreateGitProjectParams struct {
@@ -85,6 +85,9 @@ func (q *Queries) CreateGitProject(ctx context.Context, arg CreateGitProjectPara
 		&i.AutoPostCommentsEnabled,
 		&i.LastSyncedAt,
 		&i.AiProviderID,
+		&i.CacheStatus,
+		&i.CacheError,
+		&i.CacheJobID,
 	)
 	return i, err
 }
@@ -126,7 +129,7 @@ func (q *Queries) CreateGitSource(ctx context.Context, arg CreateGitSourceParams
 }
 
 const getGitProject = `-- name: GetGitProject :one
-SELECT git_projects.id, git_projects.source_id, git_projects.external_id, git_projects.name, git_projects.full_name, git_projects.web_url, git_projects.clone_url, git_projects.default_branch, git_projects.is_active, git_projects.auto_review_enabled, git_projects.review_on_draft, git_projects.auto_post_comments_enabled, git_projects.last_synced_at, git_projects.ai_provider_id, git_sources.name AS source_name, coalesce(ai_providers.name, '') AS provider_name
+SELECT git_projects.id, git_projects.source_id, git_projects.external_id, git_projects.name, git_projects.full_name, git_projects.web_url, git_projects.clone_url, git_projects.default_branch, git_projects.is_active, git_projects.auto_review_enabled, git_projects.review_on_draft, git_projects.auto_post_comments_enabled, git_projects.last_synced_at, git_projects.ai_provider_id, git_projects.cache_status, git_projects.cache_error, git_projects.cache_job_id, git_sources.name AS source_name, coalesce(ai_providers.name, '') AS provider_name
 FROM git_projects JOIN git_sources ON git_sources.id = git_projects.source_id
 LEFT JOIN ai_providers ON ai_providers.id = git_projects.ai_provider_id WHERE git_projects.id = $1
 `
@@ -155,6 +158,9 @@ func (q *Queries) GetGitProject(ctx context.Context, id int64) (GetGitProjectRow
 		&i.GitProject.AutoPostCommentsEnabled,
 		&i.GitProject.LastSyncedAt,
 		&i.GitProject.AiProviderID,
+		&i.GitProject.CacheStatus,
+		&i.GitProject.CacheError,
+		&i.GitProject.CacheJobID,
 		&i.SourceName,
 		&i.ProviderName,
 	)
@@ -194,7 +200,7 @@ func (q *Queries) HasGitProjects(ctx context.Context, sourceID int64) (bool, err
 }
 
 const listGitProjects = `-- name: ListGitProjects :many
-SELECT git_projects.id, git_projects.source_id, git_projects.external_id, git_projects.name, git_projects.full_name, git_projects.web_url, git_projects.clone_url, git_projects.default_branch, git_projects.is_active, git_projects.auto_review_enabled, git_projects.review_on_draft, git_projects.auto_post_comments_enabled, git_projects.last_synced_at, git_projects.ai_provider_id, git_sources.name AS source_name, coalesce(ai_providers.name, '') AS provider_name
+SELECT git_projects.id, git_projects.source_id, git_projects.external_id, git_projects.name, git_projects.full_name, git_projects.web_url, git_projects.clone_url, git_projects.default_branch, git_projects.is_active, git_projects.auto_review_enabled, git_projects.review_on_draft, git_projects.auto_post_comments_enabled, git_projects.last_synced_at, git_projects.ai_provider_id, git_projects.cache_status, git_projects.cache_error, git_projects.cache_job_id, git_sources.name AS source_name, coalesce(ai_providers.name, '') AS provider_name
 FROM git_projects JOIN git_sources ON git_sources.id = git_projects.source_id
 LEFT JOIN ai_providers ON ai_providers.id = git_projects.ai_provider_id
 ORDER BY git_projects.full_name, git_projects.id LIMIT $1 OFFSET $2
@@ -235,6 +241,9 @@ func (q *Queries) ListGitProjects(ctx context.Context, arg ListGitProjectsParams
 			&i.GitProject.AutoPostCommentsEnabled,
 			&i.GitProject.LastSyncedAt,
 			&i.GitProject.AiProviderID,
+			&i.GitProject.CacheStatus,
+			&i.GitProject.CacheError,
+			&i.GitProject.CacheJobID,
 			&i.SourceName,
 			&i.ProviderName,
 		); err != nil {
@@ -301,7 +310,7 @@ func (q *Queries) ListGitSources(ctx context.Context, arg ListGitSourcesParams) 
 }
 
 const lockGitProject = `-- name: LockGitProject :one
-SELECT id, source_id, external_id, name, full_name, web_url, clone_url, default_branch, is_active, auto_review_enabled, review_on_draft, auto_post_comments_enabled, last_synced_at, ai_provider_id FROM git_projects WHERE id = $1 FOR UPDATE
+SELECT id, source_id, external_id, name, full_name, web_url, clone_url, default_branch, is_active, auto_review_enabled, review_on_draft, auto_post_comments_enabled, last_synced_at, ai_provider_id, cache_status, cache_error, cache_job_id FROM git_projects WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockGitProject(ctx context.Context, id int64) (GitProject, error) {
@@ -322,6 +331,9 @@ func (q *Queries) LockGitProject(ctx context.Context, id int64) (GitProject, err
 		&i.AutoPostCommentsEnabled,
 		&i.LastSyncedAt,
 		&i.AiProviderID,
+		&i.CacheStatus,
+		&i.CacheError,
+		&i.CacheJobID,
 	)
 	return i, err
 }
@@ -349,8 +361,11 @@ func (q *Queries) LockGitSource(ctx context.Context, id int64) (GitSource, error
 
 const updateGitProject = `-- name: UpdateGitProject :one
 UPDATE git_projects SET name = $2, full_name = $3, web_url = $4, clone_url = $5,
+ cache_status = CASE WHEN full_name <> $3 OR clone_url <> $5 THEN 'missing' ELSE cache_status END,
+ cache_error = CASE WHEN full_name <> $3 OR clone_url <> $5 THEN NULL ELSE cache_error END,
+ cache_job_id = CASE WHEN full_name <> $3 OR clone_url <> $5 THEN NULL ELSE cache_job_id END,
 default_branch = $6, is_active = $7, auto_review_enabled = $8, review_on_draft = $9,
- auto_post_comments_enabled = $10, ai_provider_id = $11 WHERE id = $1 RETURNING id, source_id, external_id, name, full_name, web_url, clone_url, default_branch, is_active, auto_review_enabled, review_on_draft, auto_post_comments_enabled, last_synced_at, ai_provider_id
+ auto_post_comments_enabled = $10, ai_provider_id = $11 WHERE id = $1 RETURNING id, source_id, external_id, name, full_name, web_url, clone_url, default_branch, is_active, auto_review_enabled, review_on_draft, auto_post_comments_enabled, last_synced_at, ai_provider_id, cache_status, cache_error, cache_job_id
 `
 
 type UpdateGitProjectParams struct {
@@ -397,6 +412,9 @@ func (q *Queries) UpdateGitProject(ctx context.Context, arg UpdateGitProjectPara
 		&i.AutoPostCommentsEnabled,
 		&i.LastSyncedAt,
 		&i.AiProviderID,
+		&i.CacheStatus,
+		&i.CacheError,
+		&i.CacheJobID,
 	)
 	return i, err
 }
@@ -451,6 +469,9 @@ INSERT INTO git_projects (source_id, external_id, name, full_name, web_url, clon
 VALUES ($1,$2,$3,$4,$5,$6,$7)
 ON CONFLICT (source_id, external_id) DO UPDATE SET
     name = excluded.name, full_name = excluded.full_name, web_url = excluded.web_url,
+    cache_status = CASE WHEN git_projects.full_name <> excluded.full_name OR (excluded.clone_url <> '' AND git_projects.clone_url <> excluded.clone_url) THEN 'missing' ELSE git_projects.cache_status END,
+    cache_error = CASE WHEN git_projects.full_name <> excluded.full_name OR (excluded.clone_url <> '' AND git_projects.clone_url <> excluded.clone_url) THEN NULL ELSE git_projects.cache_error END,
+    cache_job_id = CASE WHEN git_projects.full_name <> excluded.full_name OR (excluded.clone_url <> '' AND git_projects.clone_url <> excluded.clone_url) THEN NULL ELSE git_projects.cache_job_id END,
     clone_url = COALESCE(NULLIF(excluded.clone_url, ''), git_projects.clone_url),
     default_branch = excluded.default_branch
 RETURNING id, is_active

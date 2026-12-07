@@ -29,6 +29,7 @@ RUN sed -i "s|http://deb.debian.org|${GO_DEBIAN_MIRROR}|g" /etc/apt/sources.list
     && apt-get -o Acquire::https::CaInfo=/etc/ssl/certs/ca-certificates.crt -o Acquire::https::Timeout=30 \
         install -y --no-install-recommends ca-certificates curl git \
     && rm -rf /var/lib/apt/lists/*
+RUN install -d -m 0700 -o 10001 -g 10001 /home/merge-pipeline/repository-cache
 RUN install_home="$(mktemp -d)" \
     && curl -fsSLo "$install_home/install-opencode" --max-time 30 https://opencode.ai/v2/install \
     && HOME="$install_home" bash "$install_home/install-opencode" --version "${OPENCODE_VERSION}" --no-modify-path \
