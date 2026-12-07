@@ -62,7 +62,17 @@ func (s *Service) Review(ctx context.Context, provider dbsql.AiProvider, request
 	if costEstimate > s.budget {
 		return Result{}, &Failure{Message: "Review exceeds the configured estimated cost limit."}
 	}
-	return s.complete(ctx, provider, system, user)
+	response, err := s.complete(ctx, provider, system, user)
+	if err != nil {
+		return Result{}, err
+	}
+	result := Result{InputTokens: response.InputTokens, OutputTokens: response.OutputTokens}
+	if response.Truncated {
+		return result, &Failure{Message: "AI provider returned an incomplete review response."}
+	}
+	parsed, err := parseReview(response.Text, response.Key)
+	result.Summary, result.Findings = parsed.Summary, parsed.Findings
+	return result, err
 }
 
 type message struct {
@@ -70,8 +80,16 @@ type message struct {
 	Content string `json:"content"`
 }
 
-func (s *Service) complete(ctx context.Context, row dbsql.AiProvider, system, user string) (Result, error) {
-	var result Result
+type completion struct {
+	Text         string
+	Key          string
+	InputTokens  int32
+	OutputTokens int32
+	Truncated    bool
+}
+
+func (s *Service) complete(ctx context.Context, row dbsql.AiProvider, system, user string) (completion, error) {
+	var result completion
 	key, err := s.box.Open(row.ApiKey, keyBinding(row))
 	if err != nil {
 		return result, &Failure{Message: "AI credential could not be decrypted."}
@@ -80,23 +98,37 @@ func (s *Service) complete(ctx context.Context, row dbsql.AiProvider, system, us
 	if err != nil {
 		return result, &Failure{Message: "AI provider endpoint is not approved."}
 	}
-	payload, err := json.Marshal(struct {
+	request := struct {
 		Model       string    `json:"model"`
 		MaxTokens   int32     `json:"max_tokens"`
 		Temperature float64   `json:"temperature"`
 		Messages    []message `json:"messages"`
-	}{row.ModelName, row.MaxTokensPerRequest, row.Temperature, []message{{Role: "system", Content: system}, {Role: "user", Content: user}}})
+		System      string    `json:"system,omitempty"`
+	}{Model: row.ModelName, MaxTokens: row.MaxTokensPerRequest, Temperature: row.Temperature, Messages: []message{{Role: "user", Content: user}}}
+	anthropic := row.ProviderType == "anthropic"
+	if anthropic {
+		request.System = system
+		base.Path += "/messages"
+	} else {
+		request.Messages = append([]message{{Role: "system", Content: system}}, request.Messages...)
+		base.Path += "/chat/completions"
+	}
+	payload, err := json.Marshal(request)
 	if err != nil {
 		return result, &Failure{Message: "AI provider request could not be encoded."}
 	}
-	base.Path += "/chat/completions"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base.String(), bytes.NewReader(payload))
 	if err != nil {
 		return result, &Failure{Message: "AI provider request could not be created."}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	if key != "" {
+	if anthropic {
+		req.Header.Set("anthropic-version", "2023-06-01")
+		if key != "" {
+			req.Header.Set("x-api-key", key)
+		}
+	} else if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	resp, err := client.Do(req)
@@ -115,22 +147,49 @@ func (s *Service) complete(ctx context.Context, row dbsql.AiProvider, system, us
 	if len(body) > responseLimit {
 		return result, &Failure{Message: "AI provider response exceeds the output limit."}
 	}
+	result, err = decodeCompletion(body, anthropic)
+	result.Key = key
+	return result, err
+}
+
+func decodeCompletion(body []byte, anthropic bool) (completion, error) {
+	var result completion
 	var response struct {
 		Choices []struct {
 			Message message `json:"message"`
 			Finish  string  `json:"finish_reason"`
 		} `json:"choices"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+		Stop  string `json:"stop_reason"`
 		Usage struct {
 			Prompt     int32 `json:"prompt_tokens"`
 			Completion int32 `json:"completion_tokens"`
+			Input      int32 `json:"input_tokens"`
+			Output     int32 `json:"output_tokens"`
 		} `json:"usage"`
 	}
-	if json.Unmarshal(body, &response) != nil || len(response.Choices) == 0 || response.Choices[0].Finish == "length" || response.Usage.Prompt < 0 || response.Usage.Completion < 0 {
-		return result, &Failure{Message: "AI provider returned an incomplete or invalid review response."}
+	if json.Unmarshal(body, &response) != nil {
+		return result, &Failure{Message: "AI provider returned an invalid response."}
 	}
-	result, err = parseReview(response.Choices[0].Message.Content, key)
-	result.InputTokens, result.OutputTokens = response.Usage.Prompt, response.Usage.Completion
-	return result, err
+	if anthropic {
+		var text strings.Builder
+		for _, part := range response.Content {
+			if part.Type == "text" {
+				text.WriteString(part.Text)
+			}
+		}
+		result = completion{Text: text.String(), InputTokens: response.Usage.Input, OutputTokens: response.Usage.Output, Truncated: response.Stop == "max_tokens"}
+	} else if len(response.Choices) != 0 {
+		choice := response.Choices[0]
+		result = completion{Text: choice.Message.Content, InputTokens: response.Usage.Prompt, OutputTokens: response.Usage.Completion, Truncated: choice.Finish == "length"}
+	}
+	if strings.TrimSpace(result.Text) == "" || result.InputTokens < 0 || result.OutputTokens < 0 {
+		return completion{}, &Failure{Message: "AI provider returned no usable model text."}
+	}
+	return result, nil
 }
 
 func parseReview(raw, key string) (Result, error) {

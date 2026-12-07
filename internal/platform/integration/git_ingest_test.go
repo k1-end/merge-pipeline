@@ -96,6 +96,27 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	aiStarted := make(chan struct{}, 1)
 	aiStatus.Store(http.StatusServiceUnavailable)
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/anthropic/v1/messages" || r.URL.Path == "/rebound/v1/messages" {
+			wantKey := aiKey
+			if strings.HasPrefix(r.URL.Path, "/rebound/") {
+				wantKey = ""
+			}
+			if r.Header.Get("x-api-key") != wantKey || r.Header.Get("Authorization") != "" || r.Header.Get("anthropic-version") != "2023-06-01" {
+				t.Error("Anthropic credential or version is inconsistent with the configured endpoint")
+			}
+			var payload struct {
+				Model     string                           `json:"model"`
+				System    string                           `json:"system"`
+				MaxTokens int                              `json:"max_tokens"`
+				Messages  []struct{ Role, Content string } `json:"messages"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || payload.Model != "fixture-anthropic" || payload.MaxTokens != 32 || payload.System != "This is a connection test." ||
+				len(payload.Messages) != 1 || payload.Messages[0].Role != "user" || payload.Messages[0].Content != "Reply with a short acknowledgement." {
+				t.Error("connection test did not send the expected repository-free request")
+			}
+			io.WriteString(w, `{"content":[{"type":"text","text":"OK"}],"usage":{"input_tokens":10,"output_tokens":1},"stop_reason":"end_turn"}`)
+			return
+		}
 		if r.URL.Path == "/ai/v1/chat/completions" {
 			aiCalls.Add(1)
 			if r.Header.Get("Authorization") != "Bearer "+aiKey {
@@ -213,7 +234,7 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	router := web.NewRouter(database.Readiness(pool))
 	api := auth.Register(router)
 	catalog.Register(api, queue)
-	providerService.Register(api)
+	providerService.Register(api, queue)
 	reviewService.Register(api, queue)
 	gitSync.Register(api, queue)
 	gitSync.RegisterWebhooks(router, queue)
@@ -305,6 +326,7 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	count("SELECT count(*) FROM river_job", 1)
 	workers := jobs.NewWorkers()
 	gitSync.RegisterWorkers(workers)
+	providerService.RegisterWorkers(workers)
 	reviewService.RegisterWorkers(workers)
 	seen := make(chan int64, 4)
 	river.AddWorker(workers, fixtureRevisionWorker{seen: seen})
@@ -633,6 +655,22 @@ func TestWebhookIntakeAndPinnedImport(t *testing.T) {
 	if aiCalls.Load() != calls+1 {
 		t.Fatal("automatic review did not run exactly once")
 	}
+	assertJSONFields(t, check(serve("GET", "/api/v1/providers/options", "", staffHeaders, cookies...), http.StatusOK), `"anthropic"`, `"ollama"`, `"vllm"`, `"custom"`)
+	body := fmt.Sprintf(`{"name":"Fixture Anthropic","provider_type":"anthropic","api_base_url":%q,"api_key":%q,"model_name":"fixture-anthropic"}`, upstream.URL+"/anthropic/v1", aiKey)
+	selected := check(serve("POST", "/api/v1/providers", body, staffHeaders, cookies...), http.StatusCreated)
+	providerPath := "/api/v1/providers/" + jsonString(t, selected, "id")
+	testProvider := func() {
+		t.Helper()
+		accepted := check(serve("POST", providerPath+"/test", "", staffHeaders, cookies...), http.StatusAccepted)
+		id := jsonString(t, accepted, "job_id")
+		numericID, _ := strconv.ParseInt(id, 10, 64)
+		waitReview(numericID, rivertype.JobStateCompleted)
+		assertJSONFields(t, check(serve("GET", providerPath, "", staffHeaders, cookies...), http.StatusOK), `"last_test":{`, `"status":"completed"`)
+		assertJSONFields(t, check(serve("GET", "/api/v1/jobs/"+id, "", staffHeaders, cookies...), http.StatusOK), `"kind":"ai_provider_test"`, `"cancellable":false`)
+	}
+	testProvider()
+	assertJSONFields(t, check(serve("PATCH", providerPath, fmt.Sprintf(`{"api_base_url":%q}`, upstream.URL+"/rebound/v1"), staffHeaders, cookies...), http.StatusOK), `"has_api_key":false`, `"last_test":null`)
+	testProvider()
 }
 
 func waitForEvent(t *testing.T, ctx context.Context, events <-chan *river.Event, id int64, state rivertype.JobState) {

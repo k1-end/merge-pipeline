@@ -26,6 +26,16 @@ type AiProvider struct {
 	ConfigVersion        int64
 }
 
+type AiProviderTest struct {
+	JobID         int64
+	ProviderID    int64
+	ConfigVersion int64
+	Status        string
+	ErrorMessage  pgtype.Text
+	CreatedAt     pgtype.Timestamptz
+	CompletedAt   pgtype.Timestamptz
+}
+
 type AppUser struct {
 	ID           int64
 	Email        string

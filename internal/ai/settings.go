@@ -15,6 +15,7 @@ import (
 	"github.com/k1-end/merge-pipeline/internal/platform/database/dbsql"
 	"github.com/k1-end/merge-pipeline/internal/platform/secrets"
 	"github.com/k1-end/merge-pipeline/internal/platform/web"
+	"github.com/riverqueue/river"
 )
 
 type Service struct {
@@ -29,12 +30,13 @@ func New(pool *pgxpool.Pool, box *secrets.Box, transport *gitremote.Transport, b
 	return &Service{pool: pool, queries: dbsql.New(pool), box: box, transport: transport, budget: budget}
 }
 
-func (s *Service) Register(api *gin.RouterGroup) {
+func (s *Service) Register(api *gin.RouterGroup, queue *river.Client[pgx.Tx]) {
 	api.GET("/providers", s.list)
 	api.POST("/providers", s.save)
 	api.GET("/providers/options", s.options)
 	api.GET("/providers/:id", s.detail)
 	api.PATCH("/providers/:id", s.save)
+	api.POST("/providers/:id/test", func(c *gin.Context) { s.enqueueTest(c, queue) })
 }
 
 type settingsInput struct {
@@ -64,6 +66,7 @@ func assign[T any](target *T, value *T) {
 }
 
 func (input settingsInput) apply(row dbsql.AiProvider) (dbsql.AiProvider, error) {
+	previousType := row.ProviderType
 	assign(&row.Name, input.Name)
 	assign(&row.ProviderType, input.Type)
 	assign(&row.ApiBaseUrl, input.Base)
@@ -85,11 +88,23 @@ func (input settingsInput) apply(row dbsql.AiProvider) (dbsql.AiProvider, error)
 	if !gitremote.ValidText(row.ModelName, 255) {
 		fields["model_name"] = "Enter a model name of up to 255 characters."
 	}
-	if row.ProviderType != "openai" {
-		fields["provider_type"] = "Choose openai."
+	if row.ProviderType != previousType && input.Base == nil {
+		row.ApiBaseUrl = ""
 	}
-	if row.ApiBaseUrl == "" {
-		row.ApiBaseUrl = "https://api.openai.com/v1"
+	if strings.TrimSpace(row.ApiBaseUrl) == "" {
+		switch row.ProviderType {
+		case "openai":
+			row.ApiBaseUrl = "https://api.openai.com/v1"
+		case "anthropic":
+			row.ApiBaseUrl = "https://api.anthropic.com/v1"
+		default:
+			fields["api_base_url"] = "Configure the HTTPS endpoint for this provider."
+		}
+	}
+	switch row.ProviderType {
+	case "anthropic", "openai", "ollama", "vllm", "custom":
+	default:
+		fields["provider_type"] = "Choose a supported AI provider type."
 	}
 	if base, err := gitremote.Endpoint(row.ApiBaseUrl); err != nil {
 		fields["api_base_url"] = "Enter an HTTPS API base with no credentials, query, or fragment."
@@ -194,7 +209,15 @@ func view(row dbsql.AiProvider) gin.H {
 	return gin.H{"id": strconv.FormatInt(row.ID, 10), "name": row.Name, "provider_type": row.ProviderType, "model_name": row.ModelName,
 		"is_active": row.IsActive, "is_default": row.IsDefault, "api_base_url": row.ApiBaseUrl, "has_api_key": len(row.ApiKey) != 0,
 		"max_tokens_per_request": row.MaxTokensPerRequest, "temperature": row.Temperature, "input_cost_per_million": row.InputCostPerMillion,
-		"output_cost_per_million": row.OutputCostPerMillion, "system_prompt": row.SystemPrompt, "review_prompt_template": row.ReviewPromptTemplate}
+		"output_cost_per_million": row.OutputCostPerMillion, "system_prompt": optionalPrompt(row.SystemPrompt), "review_prompt_template": optionalPrompt(row.ReviewPromptTemplate),
+		"opencode_transport": nil, "opencode_reasoning_effort": nil, "has_opencode_headers": false, "last_test": nil}
+}
+
+func optionalPrompt(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
 }
 
 func (s *Service) list(c *gin.Context) {
@@ -220,7 +243,7 @@ func (s *Service) list(c *gin.Context) {
 }
 
 func (s *Service) options(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"provider_types": []string{"openai"}, "opencode_endpoints": []string{}, "opencode_transports": []string{}, "reasoning_efforts": []string{}})
+	c.JSON(http.StatusOK, gin.H{"provider_types": []string{"anthropic", "openai", "ollama", "vllm", "custom"}, "opencode_endpoints": []string{}, "opencode_transports": []string{}, "reasoning_efforts": []string{}})
 }
 
 func providerID(c *gin.Context) (int64, bool) {
@@ -243,7 +266,16 @@ func (s *Service) detail(c *gin.Context) {
 		providerError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, view(provider))
+	response := view(provider)
+	test, err := s.queries.GetLatestAIProviderTest(c.Request.Context(), dbsql.GetLatestAIProviderTestParams{ProviderID: id, ConfigVersion: provider.ConfigVersion})
+	if err == nil {
+		response["last_test"] = gin.H{"job_id": strconv.FormatInt(test.JobID, 10), "status": test.Status, "error_message": test.ErrorMessage,
+			"created_at": test.CreatedAt.Time.UTC(), "completed_at": test.CompletedAt}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		providerError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 func (s *Service) save(c *gin.Context) {

@@ -137,7 +137,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 		queueui.Mount(router, auth, ui)
 		api := auth.Register(router)
 		catalog.Register(api, client)
-		aiProviders.Register(api)
+		aiProviders.Register(api, client)
 		reviewService.Register(api, client)
 		gitSync.Register(api, client)
 		gitSync.RegisterWebhooks(router, client)
@@ -147,6 +147,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer, logger
 		workers := jobs.NewWorkers()
 		catalog.RegisterWorkers(workers, gitsync.EnqueueDiscovered)
 		gitSync.RegisterWorkers(workers)
+		aiProviders.RegisterWorkers(workers)
 		reviewService.RegisterWorkers(workers)
 		client, err := jobs.NewClient(pool, workers, logger)
 		if err != nil {
